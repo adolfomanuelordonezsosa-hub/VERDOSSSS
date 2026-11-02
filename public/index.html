@@ -108,17 +108,60 @@
         <button data-v="prox72">Próx. 72 h</button>
       </div>
       <div class="critico" id="critico" hidden></div>
+      <!-- Ficha fija de la colonia seleccionada -->
+      <div class="ficha mcard" id="ficha" hidden></div>
     </div>
 
     <div class="legend" id="legend"></div>
 
     <div class="map-bottom">
       <div class="seg seg-map seg-base" id="bases" role="group" aria-label="Tipo de mapa">
-        <button data-v="claro" class="on">Claro</button>
-        <button data-v="oscuro">Oscuro</button>
+        <button data-v="oscuro" class="on">Oscuro</button>
+        <button data-v="claro">Claro</button>
         <button data-v="satelite">Satélite</button>
       </div>
-      <button class="map-btn" id="btnPuntos" aria-pressed="false" title="Mostrar u ocultar cada reporte">Ver reportes</button>
+      <button class="map-btn" id="btnPuntos" aria-pressed="true" title="Mostrar u ocultar cada reporte">Puntos</button>
+    </div>
+
+    <!-- Lectura de la franja bajo el cursor -->
+    <div class="probe mcard" id="probe" hidden></div>
+
+    <!-- Tarjeta flotante de la colonia bajo el cursor -->
+    <div class="tt mcard" id="tt" hidden></div>
+
+
+    <!-- Ajustes del mapa de calor (desplegable) -->
+    <div class="ajustes mcard" id="ajustes">
+      <button class="aj-hd" id="ajToggle" aria-expanded="false" aria-controls="ajBody">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <span>Ajustes del mapa</span><i class="chev" aria-hidden="true"></i>
+      </button>
+      <div class="aj-body" id="ajBody">
+        <div class="aj-row">
+          <label>Vista</label>
+          <div class="seg seg-aj" id="ajModo" role="group">
+            <button data-v="calor" class="on">Mapa de calor</button>
+            <button data-v="colonias">Por colonia</button>
+          </div>
+        </div>
+        <div class="aj-row">
+          <label for="ajPal">Paleta</label>
+          <select id="ajPal">
+            <option value="clasico">Clásico (verde → rojo)</option>
+            <option value="magma">Magma</option>
+            <option value="termico">Térmico</option>
+          </select>
+        </div>
+        <div class="aj-row"><label for="ajBw">Radio de suavizado <b id="ajBwV"></b></label><input id="ajBw" type="range" min="400" max="3500" step="50"></div>
+        <div class="aj-row"><label for="ajCl">Número de franjas <b id="ajClV"></b></label><input id="ajCl" type="range" min="5" max="16" step="1"></div>
+        <div class="aj-row"><label for="ajFl">Umbral mínimo (oculta lo bajo) <b id="ajFlV"></b></label><input id="ajFl" type="range" min="1" max="20" step="1"></div>
+        <label class="chk"><input id="ajEd" type="checkbox"> Líneas de contorno nítidas</label>
+        <label class="chk"><input id="ajDt" type="checkbox"> Mostrar todos los puntos</label>
+        <label class="chk"><input id="ajHv" type="checkbox"> Resaltar franja con el cursor</label>
+        <label class="chk"><input id="ajCo" type="checkbox"> Límites de colonias</label>
+        <div class="aj-stats" id="ajStats"></div>
+        <button class="aj-reset" id="ajReset">Restablecer ajustes</button>
+      </div>
     </div>
 
     <!-- Barra lateral con los 3 reportes -->

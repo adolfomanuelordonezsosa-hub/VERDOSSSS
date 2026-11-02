@@ -16,8 +16,7 @@
     modulo: 'ejecutivo',
     capa: 'incidentes',
     ventana: 'prox24',
-    puntos: false,
-    base: 'claro',
+    base: 'oscuro',
     introLista: false,
     enfocado: false,
     panelAbierto: false,
@@ -159,27 +158,418 @@
     return { id, nombre, ico, det, v, maxP, maxH, prob };
   }
 
-  // ------------------------------------------------------------ mapa
-  let map, heat, dots, rainLabels, critLayer, baseLayers = [];
+  // ============================================================ MAPA
+  let map, rainHeat = null, rainLabels, critLayer, baseLayers = [], HD = null;
   const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
-  const ATTR = 'Mapa: Esri, HERE, Garmin, &copy; OpenStreetMap · Lluvia: Open-Meteo';
+  const ATTR = 'Mapa: Esri, HERE, Garmin, &copy; OpenStreetMap · Colonias: SEPOMEX · Lluvia: Open-Meteo';
   const BASES = {
-    claro: { base: 'Canvas/World_Light_Gray_Base', ref: 'Canvas/World_Light_Gray_Reference', max: 16 },
     oscuro: { base: 'Canvas/World_Dark_Gray_Base', ref: 'Canvas/World_Dark_Gray_Reference', max: 16 },
+    claro: { base: 'Canvas/World_Light_Gray_Base', ref: 'Canvas/World_Light_Gray_Reference', max: 16 },
     satelite: { base: 'World_Imagery', ref: 'Reference/World_Boundaries_and_Places', max: 18 },
   };
+  const oscuro = () => S.base !== 'claro';
 
+  // ------------------------------------------------------------ ajustes del mapa (se guardan en el navegador)
+  const PALETAS = {
+    clasico: ['#0b6e4f', '#1a9850', '#66bd63', '#a6d96a', '#d9ef8b', '#fee08b', '#fdae61', '#f46d43', '#d73027', '#a50026', '#67001f'],
+    magma: ['#2c115f', '#51127c', '#721f81', '#932b80', '#b73779', '#d8456c', '#f1605d', '#fc8961', '#feb078', '#fed799', '#fcfdbf'],
+    termico: ['#1b0c41', '#4a0c6b', '#781c6d', '#a52c60', '#cf4446', '#ed6925', '#fb9b06', '#f7d13d', '#fcffa4'],
+  };
+  const CFG_DEF = { bw: 1500, classes: 12, floor: 3, palette: 'clasico', edges: true, dots: true, hover: true, colonias: true, modo: 'calor' };
+  const CFG = (() => { try { return { ...CFG_DEF, ...JSON.parse(localStorage.getItem('ajustesMapa2') || '{}') }; } catch (e) { return { ...CFG_DEF }; } })();
+  const guardarCFG = () => { try { localStorage.setItem('ajustesMapa2', JSON.stringify(CFG)); } catch (e) {} };
+
+  const hexRGB = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  function rampa(stops, n) {
+    const s = stops.map(hexRGB), out = [];
+    for (let i = 0; i < n; i++) {
+      const t = n === 1 ? 1 : i / (n - 1), x = t * (s.length - 1), j = Math.min(s.length - 2, Math.floor(x)), f = x - j;
+      out.push([0, 1, 2].map(c => Math.round(s[j][c] + (s[j + 1][c] - s[j][c]) * f)));
+    }
+    return out;
+  }
+  const pack = (r, g, b, a) => ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+  function colores() {
+    const N = CFG.classes, pal = rampa(PALETAS[CFG.palette] || PALETAS.clasico, N);
+    const P = new Uint32Array(N), E = new Uint32Array(N), HL = new Uint32Array(N);
+    const dark = oscuro() ? 0.5 : 0.62;
+    for (let k = 0; k < N; k++) {
+      const a = Math.round(255 * (0.42 + 0.53 * (N === 1 ? 1 : k / (N - 1))));
+      const [r, g, b] = pal[k];
+      P[k] = pack(r, g, b, a);
+      E[k] = pack(Math.round(r * dark), Math.round(g * dark), Math.round(b * dark), Math.min(255, a + 70));
+      const m = 0.30; HL[k] = pack(Math.round(r + (255 - r) * m), Math.round(g + (255 - g) * m), Math.round(b + (255 - b) * m), 255);
+    }
+    return { pal, P, E, HL };
+  }
+  // Radio del kernel en metros según el zoom: de lejos se ve la distribución general, de cerca el detalle
+  const bandwidth = z => Math.max(60, CFG.bw * Math.pow(2, (12 - z) * 0.55));
+  const fmtD = v => (v >= 100 ? Math.round(v).toLocaleString('es-MX') : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+
+  // ------------------------------------------------------------ capa de calor HD por franjas
+  const HeatLayer = L.Layer.extend({
+    initialize() { this._items = []; this._seq = 0; this._visible = true; this._firma = null; },
+    onAdd(m) {
+      this._map = m; this._animating = false;
+      this._wrap = L.DomUtil.create('div', 'heat-wrap leaflet-zoom-animated', m.getPane('calor'));
+      this._c = L.DomUtil.create('canvas', 'heat-canvas', this._wrap);
+      this._hc = L.DomUtil.create('canvas', 'hl-canvas', this._wrap);
+      this._worker = new Worker('/heat-worker.js');
+      this._worker.onmessage = e => this._onResult(e.data);
+      m.on('moveend', this.request, this);
+      m.on('resize', () => { clearTimeout(this._rt); this._rt = setTimeout(() => this.request(), 120); });
+      m.on('zoomanim', this._anim, this);
+      m.on('zoomstart', () => { this._animating = true; this.clearHL(); }, this);
+      m.on('zoomend', () => { this._animating = false; }, this);
+      if (this._items.length) this._init();
+      this.request();
+    },
+    setData(items, firma) {
+      if (firma === this._firma) return false;
+      this._firma = firma; this._items = items;
+      if (this._map) { this._init(); this.request(); }
+      return true;
+    },
+    _init() {
+      const n = this._items.length, px = new Float64Array(n * 2), ll = new Float64Array(n * 2), w = new Float32Array(n);
+      this._items.forEach((it, i) => {
+        const q = this._map.project([it.lat, it.lng], 0);
+        px[2 * i] = q.x; px[2 * i + 1] = q.y; ll[2 * i] = it.lat; ll[2 * i + 1] = it.lng; w[i] = it.w || 1;
+      });
+      this._worker.postMessage({ type: 'init', px, ll, w }, [px.buffer, ll.buffer, w.buffer]);
+    },
+    setVisible(v) {
+      if (this._visible === v) return;
+      this._visible = v; if (this._wrap) this._wrap.style.display = v ? '' : 'none';
+      if (!v) this.clearHL(); else this.request();
+    },
+    request() {
+      if (!this._map || !this._visible) return;
+      const map = this._map, size = map.getSize(), W = size.x, H = size.y;
+      if (!W || !H) return;
+      const z = map.getZoom(), pad = Math.round(Math.max(W, H) * 0.12);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const o = map.project(map.containerPointToLatLng([0, 0]), z);
+      const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / Math.pow(2, z + 8);
+      const col = colores();
+      this._req = {
+        id: ++this._seq, z, pad, W, H, mpp, col,
+        layerTL: map.containerPointToLayerPoint([-pad, -pad]),
+        bounds: L.latLngBounds(map.containerPointToLatLng([-pad, H + pad]), map.containerPointToLatLng([W + pad, -pad])),
+      };
+      this._worker.postMessage({
+        type: 'job', id: this._seq, W, H, pad, scale: Math.pow(2, z), ox: o.x, oy: o.y,
+        h: bandwidth(z), mpp, N: CFG.classes, floor: CFG.floor, P: col.P, E: col.E, edges: CFG.edges,
+        dpr, fastDpr: Math.min(0.5, dpr),
+      });
+    },
+    _onResult(d) {
+      const q = this._req;
+      if (!q || d.id !== q.id || this._animating || this._map.getZoom() !== q.z) return;
+      const c = this._c, hc = this._hc, CW = q.W + 2 * q.pad, CH = q.H + 2 * q.pad;
+      c.width = hc.width = d.DW; c.height = hc.height = d.DH;
+      for (const el of [c, hc]) { el.style.width = CW + 'px'; el.style.height = CH + 'px'; }
+      const ctx = c.getContext('2d');
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
+      d.cls = new Int8Array(d.cls); d.g = new Float32Array(d.g); d.vis = new Float32Array(d.vis);
+      if (CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
+      L.DomUtil.setPosition(this._wrap, q.layerTL);
+      this._shown = q; this._data = d;
+      this._hlImg = null; this._stamp = null; this._hlKey = null;
+      this._wrap.classList.remove('hl');
+      this.leyenda();
+      const st = $('#ajStats');
+      if (st) st.innerHTML = `${fmt(this._items.length)} eventos con ubicación · ${fmt(d.vis.length / 3)} en pantalla<br>Render ${d.stage} ${d.DW}×${d.DH} px · ${d.ms.toFixed(0)} ms · radio ${Math.round(bandwidth(q.z))} m`;
+      if (lastMouse) this.hover(lastMouse);
+    },
+    // Todos los puntos se ven ligeramente; los fallecimientos en rojo
+    _puntos(ctx, d, z) {
+      const base = (z < 12 ? 1.5 : z < 14 ? 2.1 : z < 16 ? 2.8 : 3.6) * d.dpr;
+      const claro = !oscuro();
+      ctx.lineWidth = d.dpr * 0.9;
+      const dibuja = (fatal) => {
+        ctx.beginPath();
+        for (let i = 0; i < d.vis.length; i += 3) {
+          const it = this._items[d.vis[i + 2]]; if (!it || !!it.ref.fatal !== fatal) continue;
+          const x = d.vis[i] * d.dpr, y = d.vis[i + 1] * d.dpr, r = fatal ? base + 1.6 * d.dpr : base;
+          ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2);
+        }
+        ctx.fillStyle = fatal ? '#ff3b3b' : (claro ? 'rgba(20,32,51,.78)' : 'rgba(255,255,255,.88)');
+        ctx.strokeStyle = fatal ? 'rgba(255,255,255,.95)' : (claro ? 'rgba(255,255,255,.85)' : 'rgba(0,0,0,.55)');
+        ctx.fill(); ctx.stroke();
+      };
+      dibuja(false); dibuja(true);
+    },
+    _anim(e) {
+      if (!this._shown) return;
+      const s = this._map.getZoomScale(e.zoom, this._shown.z);
+      const o = this._map._latLngBoundsToNewLayerBounds(this._shown.bounds, e.zoom, e.center).min;
+      L.DomUtil.setTransform(this._wrap, o, s);
+    },
+    valueAt(pt) {
+      const d = this._data, q = this._shown; if (!d) return 0;
+      const f = (pt.x + q.pad) / d.cell + 1, j = (pt.y + q.pad) / d.cell + 1, i0 = f | 0, j0 = j | 0, tx = f - i0, ty = j - j0;
+      const g = d.g, w = d.gw, a = j0 * w + i0;
+      if (a < 0 || a + w + 1 >= g.length) return 0;
+      return ((g[a] * (1 - tx) + g[a + 1] * tx) * (1 - ty) + (g[a + w] * (1 - tx) + g[a + w + 1] * tx) * ty) * d.norm;
+    },
+    pointAt(pt, maxPx = 9) {
+      const d = this._data, q = this._shown; if (!d || !this._visible || !CFG.dots) return null;
+      let best = null, bd = maxPx * maxPx;
+      for (let i = 0; i < d.vis.length; i += 3) {
+        const dx = d.vis[i] - (pt.x + q.pad), dy = d.vis[i + 1] - (pt.y + q.pad), dd = dx * dx + dy * dy;
+        if (dd < bd) { bd = dd; best = this._items[d.vis[i + 2]]; }
+      }
+      return best;
+    },
+    clearHL() {
+      if (this._wrap) this._wrap.classList.remove('hl');
+      this._hlKey = null;
+      const bar = $('#lgBar'); if (bar) bar.classList.remove('sel');
+      $('#probe').hidden = true;
+    },
+    // Resalta solo la franja continua del color que está bajo el cursor
+    hover(pt) {
+      const d = this._data, q = this._shown;
+      if (!d || this._animating || !this._visible) return;
+      const v = this.valueAt(pt);
+      const x = Math.floor((pt.x + q.pad) * d.dpr), y = Math.floor((pt.y + q.pad) * d.dpr);
+      if (x < 0 || y < 0 || x >= d.DW || y >= d.DH) { this.clearHL(); return; }
+      const DW = d.DW, DH = d.DH, i = y * DW + x, k = d.cls[i];
+      if (k < 0 || !CFG.hover) { this.clearHL(); return; }
+      if (!this._stamp) { this._stamp = new Uint32Array(DW * DH); this._queue = new Int32Array(DW * DH); this._sid = 0; }
+      const st = this._stamp;
+      if (this._hlKey === k && st[i] === this._sid) { this.probe(v, this._info); return; }
+      const cls = d.cls, Q = this._queue, id = ++this._sid;
+      let head = 0, tail = 0;
+      st[i] = id; Q[tail++] = i;
+      while (head < tail) {
+        const j = Q[head++], jx = j % DW;
+        if (jx > 0 && st[j - 1] !== id && cls[j - 1] === k) { st[j - 1] = id; Q[tail++] = j - 1; }
+        if (jx < DW - 1 && st[j + 1] !== id && cls[j + 1] === k) { st[j + 1] = id; Q[tail++] = j + 1; }
+        if (j >= DW && st[j - DW] !== id && cls[j - DW] === k) { st[j - DW] = id; Q[tail++] = j - DW; }
+        if (j < DW * (DH - 1) && st[j + DW] !== id && cls[j + DW] === k) { st[j + DW] = id; Q[tail++] = j + DW; }
+      }
+      if (!this._hlImg) { this._hlImg = new ImageData(DW, DH); this._hlPx = new Uint32Array(this._hlImg.data.buffer); }
+      const px = this._hlPx, HL = q.col.HL, WHITE = 0xFFFFFFFF;
+      px.fill(0);
+      const inZ = j => j >= 0 && j < DW * DH && st[j] === id;
+      for (let t = 0; t < tail; t++) {
+        const j = Q[t], jx = j % DW;
+        const edge = jx < 2 || jx > DW - 3 || !inZ(j - 1) || !inZ(j + 1) || !inZ(j - DW) || !inZ(j + DW) ||
+          !inZ(j - 2) || !inZ(j + 2) || !inZ(j - 2 * DW) || !inZ(j + 2 * DW);
+        px[j] = edge ? WHITE : HL[cls[j]];
+      }
+      this._hc.getContext('2d').putImageData(this._hlImg, 0, 0);
+      this._wrap.classList.add('hl');
+      const areaKm2 = tail / (d.dpr * d.dpr) * q.mpp * q.mpp / 1e6;
+      let ev = 0; const vis = d.vis;
+      for (let t = 0; t < vis.length; t += 3) {
+        const vx = Math.floor(vis[t] * d.dpr), vy = Math.floor(vis[t + 1] * d.dpr);
+        if (vx >= 0 && vy >= 0 && vx < DW && vy < DH && st[vy * DW + vx] === id) ev++;
+      }
+      this._hlKey = k;
+      this._info = { k, areaKm2, ev, color: q.col.pal[k] };
+      const bar = $('#lgBar');
+      if (bar) { bar.classList.add('sel'); [...bar.children].forEach((s, n) => s.classList.toggle('on', n === k)); }
+      this.probe(v, this._info);
+    },
+    probe(v, info) {
+      const el = $('#probe'); if (!info) { el.hidden = true; return; }
+      const c = `rgb(${info.color})`;
+      el.hidden = false;
+      el.innerHTML = `<b>${fmtD(v)}</b> eventos/km²<br>` +
+        `<span class="chipc" style="background:${c};color:${c}"></span>Franja nivel ${info.k + 1} de ${CFG.classes}<br>` +
+        `<span class="mut">Área ${info.areaKm2 < 1 ? info.areaKm2.toFixed(2) : info.areaKm2.toFixed(1)} km² · ${fmt(info.ev)} evento${info.ev === 1 ? '' : 's'} en la franja</span>`;
+    },
+    leyenda() {
+      const bar = $('#lgBar'), d = this._data, q = this._shown;
+      if (!bar || !d || !q) return;
+      bar.innerHTML = q.col.pal.map(c => `<span style="background:rgb(${c})"></span>`).join('');
+      $('#lgMin').textContent = fmtD(d.vmin);
+      $('#lgMax').textContent = fmtD(d.vmax) + '+';
+    },
+  });
+
+  // ------------------------------------------------------------ colonias (zonas postales de todo BC)
+  const COLS = { zonas: [], municipios: [], capa: null, capaMun: null, hl: null, sel: null, stats: new Map(), rank: new Map(), conReportes: 0, maxN: 0, cacheZona: new Map(), selIdx: -1, hvIdx: -1 };
+
+  async function cargarColonias() {
+    try {
+      const r = await fetch('/data/colonias-bc.json');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const aLatLng = pl => pl.map(ring => { const a = []; for (let k = 0; k < ring.length; k += 2) a.push([ring[k], ring[k + 1]]); return a; });
+      COLS.zonas = j.z.map((z, i) => {
+        const polys = z[3].map(aLatLng);
+        let s = 90, n = -90, w = 180, e = -180;
+        polys.forEach(pl => pl.forEach(ring => ring.forEach(([la, lo]) => { if (la < s) s = la; if (la > n) n = la; if (lo < w) w = lo; if (lo > e) e = lo; })));
+        return { i, cp: z[0], mu: z[1], nm: z[2], polys, bb: [s, w, n, e] };
+      });
+      COLS.municipios = j.mu.map(m => ({ n: m[0], polys: m[1].map(aLatLng) }));
+      dibujarColonias();
+      if (S.data) { calcularZonas(filtrar()); estiloColonias(); }
+    } catch (e) { console.warn('No se pudieron cargar las colonias:', e.message); }
+  }
+
+  function dibujarColonias() {
+    const rend = L.canvas({ pane: 'colonias', padding: 0.4 });
+    COLS.capa = L.layerGroup(COLS.zonas.map(z => { z.layer = L.polygon(z.polys, { renderer: rend, interactive: false, smoothFactor: 0.6 }); return z.layer; }));
+    COLS.capaMun = L.layerGroup(COLS.municipios.map(m => L.polygon(m.polys, { renderer: rend, interactive: false, fill: false, weight: 1.6, smoothFactor: 0.8 })));
+    COLS.hl = L.polygon([], { pane: 'resaltado', interactive: false, weight: 2.4, color: '#ffffff', fill: true, fillColor: '#ffffff', fillOpacity: 0.07 }).addTo(map);
+    COLS.sel = L.polygon([], { pane: 'resaltado', interactive: false, weight: 3, color: '#4cc3ff', fill: true, fillColor: '#4cc3ff', fillOpacity: 0.1, dashArray: null }).addTo(map);
+    COLS.capa.addTo(map); COLS.capaMun.addTo(map);
+  }
+
+  // ¿En qué zona cae un punto? (par-impar sobre todos los anillos)
+  function enZona(z, la, lo) {
+    const b = z.bb; if (la < b[0] || la > b[2] || lo < b[1] || lo > b[3]) return false;
+    let dentro = false;
+    for (const pl of z.polys) for (const r of pl) {
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [yi, xi] = r[i], [yj, xj] = r[j];
+        if (((yi > la) !== (yj > la)) && (lo < (xj - xi) * (la - yi) / (yj - yi) + xi)) dentro = !dentro;
+      }
+    }
+    return dentro;
+  }
+  function zonaEn(la, lo) {
+    let best = -1, ba = Infinity;
+    for (const z of COLS.zonas) {
+      if (!enZona(z, la, lo)) continue;
+      const a = (z.bb[2] - z.bb[0]) * (z.bb[3] - z.bb[1]);
+      if (a < ba) { ba = a; best = z.i; }
+    }
+    return best;
+  }
+
+  function calcularZonas(lista) {
+    if (!COLS.zonas.length) return;
+    const st = new Map();
+    for (const i of lista) {
+      if (i.lat == null) continue;
+      const key = i.lat + ',' + i.lng;
+      let zi = COLS.cacheZona.get(key);
+      if (zi === undefined) { zi = zonaEn(i.lat, i.lng); COLS.cacheZona.set(key, zi); }
+      if (zi < 0) continue;
+      const s = st.get(zi) || { n: 0, muertes: 0, personas: 0, tipos: new Map(), anios: new Map(), ultima: null, items: [] };
+      s.n++; s.muertes += i.muertes; s.personas += i.personas;
+      i.tipos.forEach(t => s.tipos.set(t, (s.tipos.get(t) || 0) + 1));
+      if (i.anio) s.anios.set(i.anio, (s.anios.get(i.anio) || 0) + 1);
+      if (i.fecha && (!s.ultima || i.fecha > s.ultima)) s.ultima = i.fecha;
+      s.items.push(i);
+      st.set(zi, s);
+    }
+    COLS.stats = st;
+    const orden = [...st.entries()].sort((a, b) => b[1].n - a[1].n || b[1].muertes - a[1].muertes);
+    COLS.rank = new Map(orden.map(([zi], k) => [zi, k + 1]));
+    COLS.conReportes = orden.length;
+    COLS.maxN = orden.length ? orden[0][1].n : 0;
+  }
+
+  function claseColonia(n) {
+    if (!n || !COLS.maxN) return -1;
+    const N = 7; if (COLS.maxN <= 1) return N - 1;
+    return Math.min(N - 1, Math.floor(Math.log(n) / Math.log(COLS.maxN) * (N - 1) + 0.0001));
+  }
+  function estiloColonias() {
+    if (!COLS.capa) return;
+    const vis = CFG.colonias || CFG.modo === 'colonias';
+    if (vis && !map.hasLayer(COLS.capa)) { COLS.capa.addTo(map); COLS.capaMun.addTo(map); }
+    if (!vis && map.hasLayer(COLS.capa)) { map.removeLayer(COLS.capa); map.removeLayer(COLS.capaMun); }
+    if (!vis) return;
+    const os = oscuro(), modoCol = CFG.modo === 'colonias' && S.capa !== 'lluvia';
+    const linea = os ? 'rgba(255,255,255,.22)' : 'rgba(20,32,51,.28)';
+    const pal = rampa(PALETAS[CFG.palette] || PALETAS.clasico, 7);
+    COLS.zonas.forEach(z => {
+      const s = COLS.stats.get(z.i), k = claseColonia(s ? s.n : 0);
+      z.layer.setStyle({
+        color: linea, weight: modoCol ? 0.8 : 0.6,
+        fill: true, fillColor: k >= 0 ? `rgb(${pal[k]})` : (os ? '#ffffff' : '#142033'),
+        fillOpacity: modoCol ? (k >= 0 ? 0.42 + 0.4 * k / 6 : 0.03) : 0,
+      });
+    });
+    COLS.capaMun.eachLayer(l => l.setStyle({ color: os ? 'rgba(255,255,255,.75)' : 'rgba(20,32,51,.7)' }));
+    COLS.hl.setStyle({ color: os ? '#ffffff' : '#0d1b2e', fillColor: os ? '#ffffff' : '#0d1b2e' });
+  }
+
+  function miniHistorico(s, ancho = 190) {
+    const hoy = new Date().getFullYear(), anios = [];
+    for (let a = hoy - 9; a <= hoy; a++) anios.push([a, s.anios.get(a) || 0]);
+    const previos = [...s.anios.entries()].filter(([a]) => a < hoy - 9).reduce((t, [, v]) => t + v, 0);
+    const max = Math.max(1, ...anios.map(x => x[1])), H = 26, bw = ancho / anios.length;
+    let svg = `<svg class="spark" viewBox="0 0 ${ancho} ${H + 11}" width="${ancho}" height="${H + 11}" aria-hidden="true">`;
+    anios.forEach(([a, v], k) => {
+      const h = v ? Math.max(2, v / max * H) : 1;
+      svg += `<rect x="${k * bw + 1.5}" y="${H - h}" width="${bw - 3}" height="${h}" rx="1.5" class="${v ? 'on' : ''}"/>`;
+    });
+    svg += `<text x="0" y="${H + 10}">${hoy - 9}</text><text x="${ancho}" y="${H + 10}" text-anchor="end">${hoy}</text></svg>`;
+    return svg + (previos ? `<div class="mut sm">+ ${previos} reporte${previos > 1 ? 's' : ''} antes de ${hoy - 9}</div>` : '');
+  }
+  function nombresZona(z, max = 5) {
+    const n = z.nm.length;
+    return n ? esc(z.nm.slice(0, max).join(', ')) + (n > max ? ` <span class="mut">y ${n - max} más</span>` : '') : '<span class="mut">Zona sin nombre en el catálogo</span>';
+  }
+  function tooltipZona(z) {
+    const s = COLS.stats.get(z.i);
+    let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
+    if (!s) return h + `<div class="tt-l">Sin reportes con los filtros actuales</div>`;
+    const tipo = [...s.tipos.entries()].sort((a, b) => b[1] - a[1])[0];
+    const anios = [...s.anios.keys()].sort();
+    h += `<div class="tt-l"><b>${s.n}</b> reporte${s.n > 1 ? 's' : ''}${s.muertes ? ` · <b class="rojo">${s.muertes} fallecimiento${s.muertes > 1 ? 's' : ''}</b>` : ''} · lugar ${COLS.rank.get(z.i)} de ${COLS.conReportes}</div>`;
+    if (tipo) h += `<div class="mut">Más frecuente: ${esc(tipo[0])}</div>`;
+    if (anios.length) h += `<div class="mut">Histórico ${anios[0]}${anios.length > 1 ? '–' + anios[anios.length - 1] : ''} · último: ${fechaCorta(s.ultima)}</div>`;
+    return h + miniHistorico(s, 200) + `<div class="tt-hint">Clic para ver la ficha</div>`;
+  }
+  function fichaZona(z) {
+    const s = COLS.stats.get(z.i);
+    let h = `<button class="fx" id="fichaCerrar" aria-label="Cerrar">×</button>
+      <div class="f-k">Colonia · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>
+      <div class="f-t">${nombresZona(z, 8)}</div>`;
+    if (!s) return h + `<div class="f-l">Sin reportes con los filtros actuales.</div><div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+    const tipos = [...s.tipos.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    h += `<div class="f-kpis"><div><b>${s.n}</b>reportes</div><div><b class="${s.muertes ? 'rojo' : ''}">${s.muertes}</b>fallecimientos</div><div><b>${COLS.rank.get(z.i)}°</b>de ${COLS.conReportes}</div></div>`;
+    h += `<div class="f-s">Reportes por año</div>${miniHistorico(s, 250)}`;
+    h += `<div class="f-s">Lo que más ocurre</div>` + tipos.map(([t, n]) => `<div class="f-r"><span>${esc(t)}</span><b>${n}</b></div>`).join('');
+    const ult = s.items.slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).slice(0, 3);
+    h += `<div class="f-s">Últimos reportes</div>` + ult.map(i => `<div class="f-r"><span>${esc(i.tipos[0] || 'Incidente')}</span><span class="mut">${fechaCorta(i.fecha)}</span></div>`).join('');
+    return h + `<div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+  }
+  function seleccionarZona(zi) {
+    COLS.selIdx = zi;
+    const f = $('#ficha');
+    if (zi < 0) { COLS.sel.setLatLngs([]); f.hidden = true; return; }
+    const z = COLS.zonas[zi];
+    COLS.sel.setLatLngs(z.polys);
+    f.innerHTML = fichaZona(z); f.hidden = false;
+  }
+  function hoverZona(latlng, e) {
+    const tt = $('#tt');
+    if (!CFG.colonias && CFG.modo !== 'colonias') { tt.hidden = true; return; }
+    const zi = zonaEn(latlng.lat, latlng.lng);
+    if (zi !== COLS.hvIdx) { COLS.hvIdx = zi; COLS.hl.setLatLngs(zi >= 0 ? COLS.zonas[zi].polys : []); if (zi >= 0) tt.innerHTML = tooltipZona(COLS.zonas[zi]); }
+    if (zi < 0) { tt.hidden = true; return; }
+    tt.hidden = false;
+    const r = $('#map').getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top, w = tt.offsetWidth, h = tt.offsetHeight;
+    tt.style.left = Math.min(x + 16, r.width - w - 8) + 'px';
+    tt.style.top = Math.min(y + 16, r.height - h - 8) + 'px';
+  }
+  function limpiarHoverZona() { COLS.hvIdx = -1; if (COLS.hl) COLS.hl.setLatLngs([]); $('#tt').hidden = true; }
+
+  // ------------------------------------------------------------ mapa base y arranque
   function ponerBase() {
     baseLayers.forEach(l => map.removeLayer(l)); baseLayers = [];
     const b = BASES[S.base];
-    const opt = z => ({ maxNativeZoom: b.max, maxZoom: 19, attribution: z ? ATTR : '', crossOrigin: true });
-    baseLayers.push(L.tileLayer(ESRI + b.base + '/MapServer/tile/{z}/{y}/{x}', opt(true)).addTo(map));
-    baseLayers.push(L.tileLayer(ESRI + b.ref + '/MapServer/tile/{z}/{y}/{x}', { ...opt(false), pane: 'etiquetas' }).addTo(map));
+    const opt = { maxNativeZoom: b.max, maxZoom: 19, keepBuffer: 4, updateWhenZooming: false };
+    baseLayers.push(L.tileLayer(ESRI + b.base + '/MapServer/tile/{z}/{y}/{x}', { ...opt, attribution: ATTR }).addTo(map));
+    baseLayers.push(L.tileLayer(ESRI + b.ref + '/MapServer/tile/{z}/{y}/{x}', { ...opt, pane: 'etiquetas' }).addTo(map));
     document.body.dataset.base = S.base;
   }
 
+  let lastMouse = null, hoverRaf = 0, lastEvt = null;
   function initMapa() {
-    map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: true, zoomSnap: 0.25, wheelPxPerZoomLevel: 90 });
+    map = L.map('map', { zoomControl: false, attributionControl: true, minZoom: 6, maxZoom: 19, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, wheelDebounceTime: 30 });
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(map);
     const Norte = L.Control.extend({ options: { position: 'topright' }, onAdd() {
@@ -187,56 +577,140 @@
       d.innerHTML = '<svg viewBox="0 0 40 40" aria-label="Norte"><circle cx="20" cy="20" r="18"/><path d="M20 6l6 16h-12z" class="n1"/><path d="M20 34l-6-12h12z" class="n2"/><text x="20" y="15.5" text-anchor="middle">N</text></svg>';
       return d; } });
     new Norte().addTo(map);
-    map.createPane('etiquetas'); map.getPane('etiquetas').style.zIndex = 430; map.getPane('etiquetas').style.pointerEvents = 'none';
-    map.createPane('puntos'); map.getPane('puntos').style.zIndex = 450;
-    map.createPane('critico'); map.getPane('critico').style.zIndex = 620;
-    S._rend = L.canvas({ pane: 'puntos', padding: 0.3 });
+    const pane = (n, z, pe) => { map.createPane(n); map.getPane(n).style.zIndex = z; if (pe === false) map.getPane(n).style.pointerEvents = 'none'; };
+    pane('calor', 410, false); pane('colonias', 420, false); pane('etiquetas', 430, false); pane('resaltado', 440, false); pane('critico', 620, false);
     ponerBase();
-    dots = L.layerGroup().addTo(map);
     rainLabels = L.layerGroup().addTo(map);
     critLayer = L.layerGroup().addTo(map);
+    HD = new HeatLayer().addTo(map);
     const v = VISTAS[S.municipio]; map.setView(v.c, v.z);
-    let t; map.on('zoomend', () => { clearTimeout(t); t = setTimeout(() => S.data && pintarMapa(filtrar()), 60); });
+
+    map.on('mousemove', e => {
+      lastMouse = e.containerPoint; lastEvt = e.originalEvent;
+      const ll = e.latlng;
+      if (!hoverRaf) hoverRaf = requestAnimationFrame(() => {
+        hoverRaf = 0; if (!lastMouse) return;
+        if (S.capa !== 'lluvia' && CFG.modo === 'calor') HD.hover(lastMouse);
+        if (COLS.zonas.length) hoverZona(ll, lastEvt);
+      });
+    });
+    map.on('mouseout movestart zoomstart', () => { lastMouse = null; HD.clearHL(); limpiarHoverZona(); });
+    map.on('click', e => {
+      const it = (S.capa !== 'lluvia' && CFG.modo === 'calor') ? HD.pointAt(e.containerPoint) : null;
+      if (it) { L.popup({ maxWidth: 300 }).setLatLng([it.lat, it.lng]).setContent(popup(it.ref)).openOn(map); return; }
+      if (COLS.zonas.length) seleccionarZona(zonaEn(e.latlng.lat, e.latlng.lng));
+    });
+    cargarColonias();
   }
 
-  // Radio del calor según el zoom: se ve continuo de lejos y detallado de cerca
-  function radioCalor() {
+  function pintarLluvia() {
+    if (rainHeat) { map.removeLayer(rainHeat); rainHeat = null; }
+    rainLabels.clearLayers();
+    if (S.capa !== 'lluvia') return;
+    const U = S.data.umbrales, lp = S.data.lluvia.puntos || [];
+    const tope = Math.max(U.alerta, ...lp.map(p => p[S.ventana] || 0));
+    const pts = lp.filter(p => (p[S.ventana] || 0) > 0).map(p => [p.lat, p.lng, (p[S.ventana] || 0) / tope]);
     const z = map.getZoom();
-    return Math.round(Math.max(14, Math.min(55, 24 * Math.pow(1.32, z - 11))));
+    if (pts.length) {
+      rainHeat = L.heatLayer(pts, { pane: 'calor', radius: z >= 10 ? 80 : 50, blur: z >= 10 ? 70 : 42, minOpacity: 0.15, maxZoom: 9, gradient: GRAD_LLUVIA, max: 1 }).addTo(map);
+      if (rainHeat._canvas) rainHeat._canvas.style.opacity = '0.6';
+    }
+    lp.filter(p => p.tipo !== 'malla').forEach(p => {
+      if (S.municipio !== 'Todo BC' && p.municipio !== S.municipio && p.tipo === 'zona') return;
+      if (S.municipio !== 'Todo BC' && p.municipio === S.municipio && p.tipo === 'municipio' && lp.some(q => q.tipo === 'zona' && q.municipio === S.municipio)) return;
+      const html = `<span class="rain-label">${fmt(p[S.ventana])} mm${p.tipo === 'municipio' ? ` <small>${esc(p.nombre)}</small>` : ''}</span>`;
+      L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html, iconSize: null }), interactive: false, keyboard: false }).addTo(rainLabels);
+    });
   }
 
   function pintarMapa(lista) {
-    if (heat) { map.removeLayer(heat); heat = null; }
-    rainLabels.clearLayers();
-    const r = radioCalor();
-    let pts = [], opt = { radius: r, blur: Math.round(r * 0.9), minOpacity: 0.3, maxZoom: 13 };
-    if (S.capa === 'incidentes') {
-      pts = lista.filter(i => i.lat != null).map(i => [i.lat, i.lng, 0.45 + i.severidad / 18]);
-      opt = { ...opt, gradient: GRAD_INCIDENTES, max: 1.25 };
-    } else if (S.capa === 'vidas') {
-      pts = lista.filter(i => i.lat != null && (i.fatal || i.grupos.includes('personas')))
-        .map(i => [i.lat, i.lng, i.fatal ? 1 : 0.5]);
-      opt = { ...opt, gradient: GRAD_VIDAS, max: 1.1, radius: Math.round(r * 1.15), blur: r };
+    pintarLluvia();
+    if (S.capa === 'lluvia') {
+      HD.setVisible(false);
     } else {
-      const U = S.data.umbrales;
-      const lp = S.data.lluvia.puntos || [];
-      const tope = Math.max(U.alerta, ...lp.map(p => p[S.ventana] || 0));
-      pts = lp.filter(p => (p[S.ventana] || 0) > 0).map(p => [p.lat, p.lng, (p[S.ventana] || 0) / tope]);
-      const z = map.getZoom();
-      opt = { radius: z >= 10 ? 80 : 50, blur: z >= 10 ? 70 : 42, minOpacity: 0.15, maxZoom: 9, gradient: GRAD_LLUVIA, max: 1 };
-      lp.filter(p => p.tipo !== 'malla').forEach(p => {
-        if (S.municipio !== 'Todo BC' && p.municipio !== S.municipio && p.tipo === 'zona') return;
-        if (S.municipio !== 'Todo BC' && p.municipio === S.municipio && p.tipo === 'municipio' && lp.some(z => z.tipo === 'zona' && z.municipio === S.municipio)) return;
-        const html = `<span class="rain-label">${fmt(p[S.ventana])} mm${p.tipo === 'municipio' ? ` <small>${esc(p.nombre)}</small>` : ''}</span>`;
-        L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html, iconSize: null }), interactive: false, keyboard: false }).addTo(rainLabels);
-      });
+      const items = lista.filter(i => i.lat != null && (S.capa !== 'vidas' || i.fatal || i.grupos.includes('personas')))
+        .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
+      const firma = S.capa + '|' + items.map(x => x.ref.id).join(',');
+      HD.setData(items, firma);
+      HD.setVisible(CFG.modo === 'calor');
     }
-    if (pts.length) {
-      heat = L.heatLayer(pts, opt).addTo(map);
-      if (heat._canvas) heat._canvas.style.opacity = S.capa === 'lluvia' ? '0.6' : (S.base === 'satelite' ? '0.78' : '0.9');
-    }
-    pintarPuntos(lista);
+    calcularZonas(S.capa === 'vidas' ? lista.filter(i => i.fatal || i.grupos.includes('personas')) : lista);
+    estiloColonias();
+    if (COLS.selIdx >= 0 && !$('#ficha').hidden) $('#ficha').innerHTML = fichaZona(COLS.zonas[COLS.selIdx]);
     pintarLeyenda();
+  }
+
+  function pintarPuntos() { if (HD) HD.request(); }
+
+  function pintarLeyenda() {
+    const el = $('#legend');
+    if (S.capa === 'lluvia') {
+      const stops = Object.entries(GRAD_LLUVIA).sort((x, y) => x[0] - y[0]).map(([k, c]) => `${c} ${Math.round(k * 100)}%`).join(',');
+      const U = S.data.umbrales;
+      el.innerHTML = `<h4>Lluvia acumulada · ${VENTANAS[S.ventana]}</h4><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>0 mm</span><span>≥ ${U.alerta} mm</span></div>` +
+        (S.data.lluvia.error && !(S.data.lluvia.puntos || []).length ? `<div class="row">Servicio meteorológico no disponible</div>` : '');
+      return;
+    }
+    if (CFG.modo === 'colonias') {
+      const pal = rampa(PALETAS[CFG.palette] || PALETAS.clasico, 7);
+      el.innerHTML = `<h4>Reportes por colonia${S.capa === 'vidas' ? ' (personas en riesgo)' : ''}</h4><div class="lbar">${pal.map(c => `<span style="background:rgb(${c})"></span>`).join('')}</div>
+        <div class="ends"><span>1</span><span>${COLS.conReportes} colonias con reportes</span><span>${COLS.maxN || '–'}</span></div>`;
+      return;
+    }
+    el.innerHTML = `<h4>${S.capa === 'vidas' ? 'Eventos con personas en riesgo por km²' : 'Eventos por km²'}</h4>
+      <div class="lbar" id="lgBar"></div>
+      <div class="ends"><span id="lgMin">–</span><span>Baja → Alta densidad</span><span id="lgMax">–</span></div>` +
+      (CFG.dots ? `<div class="row"><span class="sw" style="background:${oscuro() ? '#fff' : '#142033'}"></span>Reporte <span class="sw" style="background:#ff3b3b;margin-left:8px"></span>Con fallecimiento</div>` : '');
+    HD.leyenda();
+  }
+
+  function zoomA(pts) {
+    if (!pts.length) return;
+    if (pts.length === 1) map.setView(pts[0], 16); else map.fitBounds(pts, { padding: [60, 60], maxZoom: 16 });
+  }
+
+  // ------------------------------------------------------------ panel de ajustes (desplegable)
+  function ajustesUI() {
+    const el = $('#ajustes');
+    const v = (id, val) => { const n = el.querySelector('#' + id); if (n) n.textContent = val; };
+    el.querySelector('#ajPal').value = CFG.palette;
+    el.querySelector('#ajBw').value = CFG.bw; v('ajBwV', CFG.bw + ' m');
+    el.querySelector('#ajCl').value = CFG.classes; v('ajClV', CFG.classes);
+    el.querySelector('#ajFl').value = CFG.floor; v('ajFlV', CFG.floor + '%');
+    el.querySelector('#ajEd').checked = CFG.edges;
+    el.querySelector('#ajDt').checked = CFG.dots;
+    el.querySelector('#ajHv').checked = CFG.hover;
+    el.querySelector('#ajCo').checked = CFG.colonias;
+    el.querySelectorAll('#ajModo button').forEach(b => b.classList.toggle('on', b.dataset.v === CFG.modo));
+    $('#btnPuntos').setAttribute('aria-pressed', CFG.dots);
+  }
+  function eventosAjustes() {
+    const el = $('#ajustes');
+    let deb = 0; const redraw = () => { clearTimeout(deb); deb = setTimeout(() => { HD.request(); }, 60); };
+    const cambio = (fn, rehacer = 'calor') => e => {
+      fn(e); guardarCFG(); ajustesUI();
+      if (rehacer === 'calor') redraw();
+      if (rehacer === 'todo') { pintarMapa(filtrar()); HD.request(); }
+      if (rehacer === 'colonias') { estiloColonias(); pintarLeyenda(); if (!CFG.colonias) limpiarHoverZona(); }
+    };
+    $('#ajToggle').addEventListener('click', () => {
+      const ab = !el.classList.contains('abierto'); el.classList.toggle('abierto', ab);
+      $('#ajToggle').setAttribute('aria-expanded', ab);
+    });
+    el.querySelector('#ajPal').addEventListener('change', cambio(e => { CFG.palette = e.target.value; }, 'todo'));
+    el.querySelector('#ajBw').addEventListener('input', cambio(e => { CFG.bw = +e.target.value; }));
+    el.querySelector('#ajCl').addEventListener('input', cambio(e => { CFG.classes = +e.target.value; }));
+    el.querySelector('#ajFl').addEventListener('input', cambio(e => { CFG.floor = +e.target.value; }));
+    el.querySelector('#ajEd').addEventListener('change', cambio(e => { CFG.edges = e.target.checked; }));
+    el.querySelector('#ajDt').addEventListener('change', cambio(e => { CFG.dots = e.target.checked; pintarLeyenda(); }));
+    el.querySelector('#ajHv').addEventListener('change', cambio(e => { CFG.hover = e.target.checked; HD.clearHL(); }, 'nada'));
+    el.querySelector('#ajCo').addEventListener('change', cambio(e => { CFG.colonias = e.target.checked; }, 'colonias'));
+    el.querySelector('#ajModo').addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      CFG.modo = b.dataset.v; guardarCFG(); ajustesUI(); pintarMapa(filtrar());
+    });
+    el.querySelector('#ajReset').addEventListener('click', () => { Object.assign(CFG, CFG_DEF); guardarCFG(); ajustesUI(); pintarMapa(filtrar()); HD.request(); });
+    ajustesUI();
   }
 
   // ------------------------------------------------------------ punto más crítico
@@ -278,21 +752,6 @@
     if (S.introLista && S.data && !S.enfocado) setTimeout(() => enfocarCritico(true), 250);
   }
 
-  function pintarPuntos(lista) {
-    dots.clearLayers();
-    if (!S.puntos || S.capa === 'lluvia') return;
-    const z = map.getZoom();
-    const r = z >= 14 ? 6 : z >= 12 ? 4 : 3;
-    lista.filter(i => i.lat != null).forEach(i => {
-      const m = L.circleMarker([i.lat, i.lng], {
-        renderer: S._rend, radius: i.fatal ? r + 2 : r, weight: 1.5, color: '#ffffff',
-        fillColor: i.fatal ? '#9b1c1c' : '#1f2937', fillOpacity: i.fatal ? 0.95 : 0.7,
-      });
-      m.bindPopup(() => popup(i), { maxWidth: 300 });
-      m.addTo(dots);
-    });
-  }
-
   function popup(i) {
     const links = [];
     if (safeUrl(i.noticia)) links.push(`<a href="${esc(i.noticia)}" target="_blank" rel="noopener">Nota periodística</a>`);
@@ -308,26 +767,6 @@
       ${i.resultados && i.resultados !== '0' ? `<div style="color:#4f5663;font-size:12px;margin-top:4px">${esc(i.resultados)}</div>` : ''}
       ${links.length ? `<div style="margin-top:6px">${links.join(' · ')}</div>` : ''}
     </div>`;
-  }
-
-  function pintarLeyenda() {
-    const g = S.capa === 'incidentes' ? GRAD_INCIDENTES : S.capa === 'vidas' ? GRAD_VIDAS : GRAD_LLUVIA;
-    const stops = Object.entries(g).sort((x, y) => x[0] - y[0]).map(([k, c]) => `${c} ${Math.round(k * 100)}%`).join(',');
-    let h = '';
-    if (S.capa === 'incidentes') h = `<h4>Densidad de incidentes</h4><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>Baja</span><span>Alta</span></div>`;
-    else if (S.capa === 'vidas') h = `<h4>Muertes y personas en riesgo</h4><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>Rescates</span><span>Fallecimientos</span></div>`;
-    else {
-      const U = S.data.umbrales;
-      h = `<h4>Lluvia acumulada · ${VENTANAS[S.ventana]}</h4><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>0 mm</span><span>≥ ${U.alerta} mm</span></div>`;
-      if (S.data.lluvia.error && !(S.data.lluvia.puntos || []).length) h += `<div class="row">Servicio meteorológico no disponible</div>`;
-    }
-    if (S.capa !== 'lluvia' && S.puntos) h += `<div class="row"><span class="sw" style="background:#1f2937"></span>Reporte <span class="sw" style="background:#9b1c1c;margin-left:8px"></span>Con fallecimiento</div>`;
-    $('#legend').innerHTML = h;
-  }
-
-  function zoomA(pts) {
-    if (!pts.length) return;
-    if (pts.length === 1) map.setView(pts[0], 16); else map.fitBounds(pts, { padding: [60, 60], maxZoom: 16 });
   }
 
   // ------------------------------------------------------------ componentes
@@ -602,12 +1041,12 @@
       if (after) after(); render({ mantenerScroll: true });
     });
     seg('#fFuente', 'fuente');
-    seg('#capa', 'capa', () => { $('#ventana').hidden = S.capa !== 'lluvia'; $('#btnPuntos').hidden = S.capa === 'lluvia'; });
+    seg('#capa', 'capa', () => { $('#ventana').hidden = S.capa !== 'lluvia'; $('#btnPuntos').hidden = S.capa === 'lluvia'; HD.clearHL(); });
     seg('#ventana', 'ventana');
     $('#bases').addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       S.base = b.dataset.v; $('#bases').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-      ponerBase(); pintarMapa(filtrar());
+      ponerBase(); pintarMapa(filtrar()); HD.request();
     });
     $('#critico').addEventListener('click', e => {
       if (e.target.closest('#critToggle')) {
@@ -620,9 +1059,14 @@
       if (e.target.id === 'btnIrCritico' && S._critico) map.flyTo([S._critico.lat, S._critico.lng], S.municipio === 'Todo BC' ? 12 : 13, { duration: 1.2 });
       if (e.target.id === 'btnVerMun') { const v = VISTAS[S.municipio] || VISTAS['Todo BC']; map.flyTo(v.c, v.z, { duration: 1.2 }); }
     });
-    $('#btnPuntos').addEventListener('click', e => {
-      S.puntos = !S.puntos; e.currentTarget.setAttribute('aria-pressed', S.puntos); pintarPuntos(filtrar()); pintarLeyenda();
+    $('#btnPuntos').addEventListener('click', () => {
+      CFG.dots = !CFG.dots; guardarCFG(); ajustesUI(); pintarPuntos(); pintarLeyenda();
     });
+    $('#ficha').addEventListener('click', e => {
+      if (e.target.id === 'fichaCerrar') seleccionarZona(-1);
+      if (e.target.id === 'fichaZoom' && COLS.selIdx >= 0) { const b = COLS.zonas[COLS.selIdx].bb; map.flyToBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [80, 80], maxZoom: 16, duration: 1 }); }
+    });
+    eventosAjustes();
     const abrirPanel = (m) => {
       if (S.panelAbierto && S.modulo === m) return cerrarPanel();
       S.modulo = m; S.panelAbierto = true;

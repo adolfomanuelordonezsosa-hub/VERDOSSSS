@@ -10,6 +10,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const C = require('./lib/catalogo');
 
 // Lector CSV (RFC 4180: comillas, comas y saltos de línea dentro de celdas)
@@ -356,6 +357,7 @@ async function refrescarLluvia() {
 
 // ------------------------------------------------------------- servidor
 const PUBLIC = path.join(__dirname, 'public');
+const GZ_CACHE = new Map();
 const TIPOS_MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon' };
 
@@ -392,8 +394,17 @@ const server = http.createServer(async (req, res) => {
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No encontrado'); }
       const ext = path.extname(file);
-      res.writeHead(200, { 'Content-Type': TIPOS_MIME[ext] || 'application/octet-stream',
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300' });
+      const cab = { 'Content-Type': TIPOS_MIME[ext] || 'application/octet-stream',
+        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300', 'Vary': 'Accept-Encoding' };
+      // Compresión gzip para texto (el mapa de colonias pesa ~900 KB y queda en ~250 KB)
+      if (buf.length > 1024 && /gzip/.test(req.headers['accept-encoding'] || '') && ['.html', '.js', '.css', '.json', '.svg'].includes(ext)) {
+        const k = file + ':' + buf.length + ':' + crypto.createHash('md5').update(buf).digest('hex');
+        let gz = GZ_CACHE.get(k);
+        if (!gz) { gz = zlib.gzipSync(buf, { level: 6 }); if (GZ_CACHE.size > 200) GZ_CACHE.clear(); GZ_CACHE.set(k, gz); }
+        res.writeHead(200, { ...cab, 'Content-Encoding': 'gzip' });
+        return res.end(gz);
+      }
+      res.writeHead(200, cab);
       res.end(buf);
     });
   } catch (e) {

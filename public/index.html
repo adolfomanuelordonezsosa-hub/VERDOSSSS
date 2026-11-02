@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitor de Riesgo por Lluvias · Baja California</title>
+  <meta name="description" content="Dashboard en vivo de incidentes hidrometeorológicos en Baja California para la toma de decisiones.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d62828'/%3E%3Cpath d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#d62828"/><path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z" fill="#fff"/></svg>
+      </div>
+      <div>
+        <h1>Monitor de Riesgo por Lluvias</h1>
+        <p>Baja California · Cruz Roja Mexicana Tijuana · FCQI UABC</p>
+      </div>
+    </div>
+    <div class="live" id="live" title="Los datos se actualizan solos conforme se llenan las hojas de Google">
+      <span class="pulse"></span><span id="liveTxt">Conectando…</span>
+    </div>
+  </header>
+
+  <nav class="filters" aria-label="Filtros">
+    <label class="f">
+      <span>Municipio</span>
+      <select id="fMunicipio"></select>
+    </label>
+    <label class="f">
+      <span>Periodo</span>
+      <select id="fPeriodo">
+        <option value="todo">Todo el histórico</option>
+        <option value="anio">Este año</option>
+        <option value="12m">Últimos 12 meses</option>
+        <option value="5a">Últimos 5 años</option>
+      </select>
+    </label>
+    <div class="f">
+      <span>Fuente</span>
+      <div class="seg" id="fFuente" role="group">
+        <button data-v="todas" class="on">Todas</button>
+        <button data-v="dependencia">Dependencias</button>
+        <button data-v="ciudadania">Ciudadanía</button>
+      </div>
+    </div>
+    <label class="f">
+      <span>Afectación</span>
+      <select id="fCategoria">
+        <option value="todas">Todas</option>
+        <option value="1">Afectaciones a personas</option>
+        <option value="2">Bienes públicos</option>
+        <option value="3">Bienes privados</option>
+        <option value="4">Ecología</option>
+      </select>
+    </label>
+    <div class="chips" id="chips"></div>
+  </nav>
+
+  <main class="layout">
+    <section class="map-wrap" aria-label="Mapa de calor">
+      <div id="map"></div>
+      <div class="map-ctrl">
+        <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
+          <button data-v="incidentes" class="on">Incidentes</button>
+          <button data-v="vidas">Muertes y rescates</button>
+          <button data-v="lluvia">Lluvia (mm)</button>
+        </div>
+        <div class="seg seg-map seg-sub" id="ventana" role="group" aria-label="Ventana de lluvia" hidden>
+          <button data-v="pasado24">Últimas 24 h</button>
+          <button data-v="prox24" class="on">Próx. 24 h</button>
+          <button data-v="prox72">Próx. 72 h</button>
+        </div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <button class="map-btn" id="btnPuntos" aria-pressed="true" title="Mostrar u ocultar cada reporte">Ver reportes</button>
+    </section>
+
+    <aside class="panel">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-m="ejecutivo" class="on">Ejecutivo</button>
+        <button role="tab" data-m="operativo">Operativo</button>
+        <button role="tab" data-m="comunicacion">Comunicación</button>
+        <button role="tab" data-m="londres">Protocolo Londres</button>
+      </div>
+      <div class="panel-body" id="panel" role="tabpanel">
+        <div class="loading">Cargando datos…</div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/vendor/leaflet-heat.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

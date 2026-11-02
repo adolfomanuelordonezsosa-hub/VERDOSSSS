@@ -1,0 +1,12 @@
+{
+  "name": "monitor-lluvias-bc",
+  "version": "1.0.0",
+  "description": "Dashboard en vivo de riesgo por lluvias en Baja California (Cruz Roja Tijuana + FCQI UABC)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -18,7 +18,8 @@
     <svg viewBox="0 0 40 40" class="logo-svg" role="img" aria-label="Cruz Roja Mexicana"><rect width="40" height="40" rx="9" fill="#fff"/><path d="M15 5h10v10h10v10H25v10H15V25H5V15h10z" fill="#e30613"/></svg>
   </template>
 
-  <!-- ===================== ANIMACIÓN DE ENTRADA ===================== -->
+  <!-- ===================== ANIMACIÓN DE ENTRADA + MENÚ DE REPORTES ===================== -->
+  <!-- Logo Cruz Roja: si existe /logo-cruz-roja.png se usa ese archivo; si no, se dibuja la cruz -->
   <div id="intro" class="intro" aria-label="Decisiones que salvan vidas">
     <div class="stage">
       <svg class="drop" viewBox="0 0 60 84" aria-hidden="true">
@@ -36,12 +37,86 @@
         <span class="spl s1"></span><span class="spl s2"></span><span class="spl s3"></span><span class="spl s4"></span><span class="spl s5"></span>
       </div>
     </div>
-    <div class="intro-title">
-      <div class="intro-logo"><img src="/logo-cruz-roja.png" alt="Cruz Roja Mexicana" onerror="this.replaceWith(document.getElementById('logoFallback').content.cloneNode(true))"></div>
-      <h2>Decisiones que salvan vidas</h2>
-      <p><span class="cr">Cruz Roja Mexicana</span><span class="sep"></span>UABC</p>
+
+    <!-- agua que se desplaza desde la gota -->
+    <div class="superficie" aria-hidden="true"><span class="hilo"></span><span class="brillo"></span></div>
+    <div class="olas" aria-hidden="true">
+      <svg viewBox="0 0 1440 120" preserveAspectRatio="none" class="ola o1"><path d="M0 60 C 180 20 360 100 540 60 S 900 20 1080 60 S 1260 100 1440 60 V120 H0Z"/><path d="M1440 60 C 1620 20 1800 100 1980 60 S 2340 20 2520 60 S 2700 100 2880 60 V120 H1440Z"/></svg>
+      <svg viewBox="0 0 1440 120" preserveAspectRatio="none" class="ola o2"><path d="M0 70 C 200 100 380 30 560 70 S 920 100 1100 70 S 1280 30 1440 70 V120 H0Z"/><path d="M1440 70 C 1640 100 1820 30 2000 70 S 2360 100 2540 70 S 2720 30 2880 70 V120 H1440Z"/></svg>
     </div>
-    <div class="intro-skip">Clic para entrar</div>
+
+    <div class="intro-cab">
+      <div class="logos-gob" role="group" aria-label="Instituciones">
+        <span class="lg lg-gob" style="--i:0;--g:#b3294f" tabindex="0" title="Gobierno"><span class="lg-in"><img src="/img/logo-gobierno.png" alt="Gobierno de Baja California"></span></span>
+        <span class="lg lg-cr" style="--i:1;--g:#ff2f3c" tabindex="0" title="Cruz Roja Mexicana"><span class="lg-in"><span class="cr-logo"><img src="/logo-cruz-roja.png" alt="Cruz Roja Mexicana" onerror="this.replaceWith(document.getElementById('logoFallback').content.cloneNode(true))"></span></span></span>
+        <span class="lg lg-uabc" style="--i:2;--g:#1fbf6a" tabindex="0" title="UABC"><span class="lg-in"><img src="/img/logo-uabc.png" alt="Universidad Autónoma de Baja California"></span></span>
+      </div>
+      <h2>Decisiones que salvan vidas</h2>
+      <p><span class="cr">Cruz Roja Mexicana</span><span class="sep"></span>Tijuana</p>
+    </div>
+
+    <div class="libros" id="libros" role="group" aria-label="Elige un reporte">
+        <button class="libro" data-m="ejecutivo" style="--c:#4d7dff;--n:0;--k:-1" aria-label="Ejecutivo: Situación general para quien decide">
+          <span class="flota"><span class="libro3d">
+            <span class="cara lomo"></span>
+            <span class="cara canto"></span>
+            <span class="cara dorso-libro"></span>
+            <span class="hojas"><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i></span>
+            <span class="tapa">
+              <span class="frente">
+                <span class="banda"></span>
+                <img class="ico" src="/img/ejecutivo.png" alt="" width="64" height="64">
+                <span class="linea"></span>
+                <span class="titulo">Ejecutivo</span>
+                <span class="sub">Situación general para quien decide</span>
+                <span class="pie">Riesgo por lluvias · BC</span>
+              </span>
+              <span class="interior"></span>
+            </span>
+          </span></span>
+        </button>
+        <button class="libro" data-m="operativo" style="--c:#ff9a3d;--n:1;--k:0" aria-label="Operativo: Bomberos · Cruz Roja · Protección Civil">
+          <span class="flota"><span class="libro3d">
+            <span class="cara lomo"></span>
+            <span class="cara canto"></span>
+            <span class="cara dorso-libro"></span>
+            <span class="hojas"><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i></span>
+            <span class="tapa">
+              <span class="frente">
+                <span class="banda"></span>
+                <img class="ico" src="/img/operativo.png" alt="" width="64" height="64">
+                <span class="linea"></span>
+                <span class="titulo">Operativo</span>
+                <span class="sub">Bomberos · Cruz Roja · Protección Civil</span>
+                <span class="pie">Riesgo por lluvias · BC</span>
+              </span>
+              <span class="interior"></span>
+            </span>
+          </span></span>
+        </button>
+        <button class="libro" data-m="comunicacion" style="--c:#2ec4b0;--n:2;--k:1" aria-label="Comunicación: Mensajes para la población">
+          <span class="flota"><span class="libro3d">
+            <span class="cara lomo"></span>
+            <span class="cara canto"></span>
+            <span class="cara dorso-libro"></span>
+            <span class="hojas"><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i></span>
+            <span class="tapa">
+              <span class="frente">
+                <span class="banda"></span>
+                <img class="ico" src="/img/comunicacion.png" alt="" width="64" height="64">
+                <span class="linea"></span>
+                <span class="titulo">Comunicación</span>
+                <span class="sub">Mensajes para la población</span>
+                <span class="pie">Riesgo por lluvias · BC</span>
+              </span>
+              <span class="interior"></span>
+            </span>
+          </span></span>
+        </button>
+    </div>
+
+    <div class="intro-hint" id="introHint">Elige un reporte para entrar</div>
+    <button class="intro-skip" id="introSkip" type="button">Saltar animación</button>
   </div>
 
   <!-- ===================== ENCABEZADO + FILTROS ===================== -->
@@ -170,19 +245,15 @@
       </div>
     </div>
 
-    <!-- Barra lateral con los 3 reportes -->
-    <nav class="rail" aria-label="Reportes">
-      <button data-m="ejecutivo" class="rail-btn r-ej" title="Reporte ejecutivo">
-        <img class="rail-ico" src="/img/ejecutivo.png" alt="" width="34" height="34">
-        <span>Ejecutivo</span>
+    <!-- Reporte actual + volver al menú de libros -->
+    <nav class="rail" aria-label="Reporte actual">
+      <button class="rail-btn r-act on" id="btnActual" title="Mostrar u ocultar el panel del reporte">
+        <img class="rail-ico" id="actualIco" src="/img/ejecutivo.png" alt="" width="34" height="34">
+        <span id="actualTxt">Ejecutivo</span>
       </button>
-      <button data-m="operativo" class="rail-btn r-op" title="Reporte operativo">
-        <img class="rail-ico" src="/img/operativo.png" alt="" width="34" height="34">
-        <span>Operativo</span>
-      </button>
-      <button data-m="comunicacion" class="rail-btn r-co" title="Comunicación social">
-        <img class="rail-ico" src="/img/comunicacion.png" alt="" width="34" height="34">
-        <span>Comunicación</span>
+      <button class="rail-btn r-menu" id="btnMenu" title="Volver al menú de reportes">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v15H5.5A1.5 1.5 0 0 0 4 20.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v15h5.5a1.5 1.5 0 0 1 1.5 1.5z"/></svg>
+        <span>Cambiar reporte</span>
       </button>
     </nav>
 
@@ -197,12 +268,12 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
+      <div class="rep-nota" id="repNota"></div>
       <div class="panel-body" id="panel">
         <div class="loading">Cargando datos…</div>
       </div>
     </aside>
   </main>
-
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/vendor/leaflet/leaflet.js"></script>

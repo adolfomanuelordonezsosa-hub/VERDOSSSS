@@ -689,7 +689,7 @@
       return d; } });
     new Norte().addTo(map);
     const pane = (n, z, pe) => { map.createPane(n); map.getPane(n).style.zIndex = z; if (pe === false) map.getPane(n).style.pointerEvents = 'none'; };
-    pane('calor', 410, false); pane('colonias', 420, false); pane('etiquetas', 430, false); pane('resaltado', 440, false); pane('critico', 620, false);
+    pane('calor', 410, false); pane('colonias', 420, false); pane('etiquetas', 430, false); pane('resaltado', 440, false); pane('critico', 620, false); pane('pines', 630);
     ponerBase();
     rainLabels = L.layerGroup().addTo(map);
     critLayer = L.layerGroup().addTo(map);
@@ -1182,6 +1182,57 @@
       </div>`;
   }
 
+  // ------------------------------------------------------------ PERFIL DE CADA REPORTE
+  // Cada libro/reporte entra con su propia capa de mapa, sus capas permitidas y sus pines numerados.
+  const PERFIL = {
+    ejecutivo: {
+      nombre: 'Ejecutivo', capa: 'incidentes', capas: ['incidentes', 'vidas', 'lluvia'], color: '#3d6fe0', pines: 'colonias',
+      nota: '<b>En el mapa:</b> calor de incidentes por colonia · pines azules = las 6 colonias donde actuar primero.',
+    },
+    operativo: {
+      nombre: 'Operativo', capa: 'lluvia', ventana: 'pasado24', capas: ['incidentes', 'vidas', 'lluvia'], color: '#ea7a17', pines: 'recurrentes',
+      nota: '<b>En el mapa:</b> lluvia de las últimas 24 h por colonia · pines naranja = puntos críticos recurrentes (prepositar unidades).',
+    },
+    comunicacion: {
+      nombre: 'Comunicación', capa: 'incidentes', capas: ['incidentes', 'lluvia'], color: '#11a08f', pines: 'evitar',
+      nota: '<b>En el mapa:</b> calor de incidentes · pines verdes = zonas a evitar durante la lluvia (mismo número que la lista).',
+    },
+  };
+  function ponerCapa(v, ventana) {
+    S.capa = v;
+    $('#capa').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
+    if (ventana) { S.ventana = ventana; $('#ventana').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === ventana)); }
+    $('#ventana').hidden = v !== 'lluvia'; $('#btnPuntos').hidden = v === 'lluvia';
+    HD.clearHL(); LL.clearHL(); limpiarHoverZona();
+    if (COLS.selIdx >= 0) seleccionarZona(COLS.selIdx);
+  }
+  function aplicarPerfil(m) {
+    const p = PERFIL[m];
+    $('#capa').querySelectorAll('button').forEach(x => { x.hidden = !p.capas.includes(x.dataset.v); });
+    ponerCapa(p.capa, p.ventana);
+    $('#repNota').innerHTML = p.nota;
+    $('#actualTxt').textContent = p.nombre;
+    const ico = document.querySelector('.libro[data-m="' + m + '"] .ico'); if (ico) $('#actualIco').src = ico.src;
+  }
+  let pinLayer = null;
+  function pintarPines(lista) {
+    if (!map) return;
+    if (!pinLayer) pinLayer = L.layerGroup().addTo(map);
+    pinLayer.clearLayers();
+    if (!S.panelAbierto || !lista) return;
+    const p = PERFIL[S.modulo];
+    let items = [];
+    if (p.pines === 'recurrentes') items = puntosRecurrentes(lista).slice(0, 7).map(r => ({ ll: [r.lat, r.lng], t: esc(r.colonia) + (r.calle ? ' · ' + esc(r.calle) : ''), s: r.n + ' reportes · ' + esc(r.tipo) }));
+    else {
+      const n = p.pines === 'evitar' ? 5 : 6;
+      items = colonias(lista).slice(0, n).map(c => c.pts.length ? { ll: [c.pts.reduce((x, q) => x + q[0], 0) / c.pts.length, c.pts.reduce((x, q) => x + q[1], 0) / c.pts.length], t: esc(c.colonia), s: c.n + ' reportes' } : null).filter(Boolean);
+    }
+    items.forEach((it, k) => {
+      const icon = L.divIcon({ className: '', html: '<div class="pin-n" style="background:' + p.color + '">' + (k + 1) + '</div>', iconSize: [28, 28], iconAnchor: [14, 14] });
+      L.marker(it.ll, { icon, pane: 'pines', keyboard: false }).bindTooltip('<b>' + (k + 1) + '. ' + it.t + '</b><br>' + it.s, { direction: 'top', offset: [0, -12] }).addTo(pinLayer);
+    });
+  }
+
   // ------------------------------------------------------------ render
   function pintarChips() {
     const ch = [];
@@ -1195,6 +1246,7 @@
     const lista = filtrar();
     pintarChips();
     pintarMapa(lista);
+    pintarPines(lista);
     const scroll = $('#panel').scrollTop;
     const html = { ejecutivo: modEjecutivo, operativo: modOperativo, comunicacion: modComunicacion }[S.modulo](lista);
     $('#panel').innerHTML = html;
@@ -1213,6 +1265,7 @@
   }
 
   // ------------------------------------------------------------ eventos
+  let abrirPanelFn = null, menuLibros = () => {};
   function eventos() {
     $('#fMunicipio').addEventListener('change', e => {
       S.municipio = e.target.value; S.tipo = null; S.grupo = null;
@@ -1253,22 +1306,24 @@
     });
     eventosAjustes();
     const abrirPanel = (m) => {
-      if (S.panelAbierto && S.modulo === m) return cerrarPanel();
       S.modulo = m; S.panelAbierto = true;
       document.body.dataset.modulo = m;
-      document.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('on', x.dataset.m === m));
+      aplicarPerfil(m);
+      $('#btnActual').classList.add('on');
       $('#drawer').classList.add('abierto'); $('#drawer').setAttribute('aria-hidden', 'false');
       $('#drawerTitulo').textContent = { ejecutivo: 'Reporte ejecutivo', operativo: 'Reporte operativo', comunicacion: 'Comunicación social' }[m];
       $('#drawerSub').textContent = { ejecutivo: 'Situación general para quien decide', operativo: 'Bomberos · Cruz Roja · Protección Civil', comunicacion: 'Mensajes para la población' }[m];
       render(); $('#panel').scrollTop = 0;
     };
     const cerrarPanel = () => {
-      S.panelAbierto = false; $('#drawer').classList.remove('abierto'); $('#drawer').setAttribute('aria-hidden', 'true');
-      document.querySelectorAll('[data-m]').forEach(x => x.classList.remove('on'));
+      S.panelAbierto = false; pintarPines(null); $('#drawer').classList.remove('abierto'); $('#drawer').setAttribute('aria-hidden', 'true');
+      $('#btnActual').classList.remove('on');
     };
-    document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => abrirPanel(b.dataset.m)));
+    abrirPanelFn = abrirPanel;
+    $('#btnActual').addEventListener('click', () => (S.panelAbierto ? cerrarPanel() : abrirPanel(S.modulo)));
+    $('#btnMenu').addEventListener('click', () => menuLibros());
     $('#drawerCerrar').addEventListener('click', cerrarPanel);
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.panelAbierto && !$('#intro')) cerrarPanel(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.panelAbierto && $('#intro').hidden) cerrarPanel(); });
     $('#chips').addEventListener('click', e => { const b = e.target.closest('[data-quitar]'); if (b) { S[b.dataset.quitar] = null; render({ mantenerScroll: true }); } });
     $('#panel').addEventListener('click', e => {
       const t = e.target.closest('[data-col],[data-ll],[data-grupo],[data-tipo],[data-copy],#copyBol');
@@ -1315,22 +1370,84 @@
   }
   setInterval(() => { if (S.data) pintarLive(); }, 30000);
 
-  // ------------------------------------------------------------ animación de entrada
+  // ------------------------------------------------------------ animación de entrada + menú de libros
+  // Cae la gota → el agua se desplaza → emergen 3 libros (Ejecutivo, Operativo, Comunicación).
+  // Al elegir uno: se ilumina, se abre, pasan las hojas y se entra al sistema con ese reporte.
   function intro() {
-    const el = $('#intro');
+    const el = $('#intro'), libros = $('#libros');
     const reducido = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const dur = reducido ? 1200 : 5200;
-    let listo = false;
-    const salir = () => {
-      if (listo) return; listo = true;
-      el.classList.add('fuera');
-      setTimeout(() => { el.remove(); S.introLista = true; map.invalidateSize(); quizasEnfocar(); }, 700);
+    let ocupado = false, timers = [];
+    const en = (ms, fn) => timers.push(setTimeout(fn, reducido ? Math.min(ms, 500) : ms));
+    const activar = ms => en(ms, () => libros.classList.add('activo'));
+
+    function elegir(m, b) {
+      if (ocupado) return; ocupado = true;
+      timers.forEach(clearTimeout); timers = [];
+      const r = b.getBoundingClientRect();
+      b.style.setProperty('--mx', Math.round(innerWidth / 2 - (r.left + r.width / 2)) + 'px');
+      b.style.setProperty('--my', Math.round(innerHeight / 2 - (r.top + r.height / 2)) + 'px');
+      b.style.setProperty('--zs', Math.max(8, Math.round(Math.max(innerWidth / r.width, innerHeight / r.height) * 4.2)));
+      el.classList.add('eligiendo'); libros.classList.add('eligiendo'); libros.classList.remove('activo');
+      b.classList.add('elegido');
+      en(800, () => b.classList.add('abre'));
+      en(1550, () => b.classList.add('pasa'));
+      en(2500, () => b.classList.add('zoom'));
+      en(3150, () => {                                  // se entra al sistema por debajo mientras la animación se desvanece
+        S.introLista = true;
+        abrirPanelFn(m);
+        el.classList.add('fuera');
+        if (map) map.invalidateSize();
+        quizasEnfocar();
+      });
+      en(3950, () => {
+        el.hidden = true; ocupado = false;
+        el.classList.remove('eligiendo', 'rapido', 'reabrir', 'cierra'); libros.classList.remove('eligiendo', 'regresa');
+        libros.querySelectorAll('.libro').forEach(x => { x.className = 'libro'; x.style.removeProperty('--mx'); x.style.removeProperty('--my'); });
+      });
+    }
+    libros.addEventListener('click', e => { const b = e.target.closest('.libro'); if (b && libros.classList.contains('activo')) elegir(b.dataset.m, b); });
+    document.addEventListener('keydown', e => {
+      if (el.hidden || ocupado) return;
+      const m = { '1': 'ejecutivo', '2': 'operativo', '3': 'comunicacion' }[e.key];
+      if (m) { libros.classList.add('activo'); elegir(m, libros.querySelector('.libro[data-m="' + m + '"]')); }
+    });
+    $('#introSkip').addEventListener('click', () => { el.classList.add('rapido'); libros.classList.add('activo'); });
+
+    // volver al menú desde el sistema: se muestra el libro abierto del reporte actual, se regresan las hojas,
+    // se cierra la tapa y el libro vuelve a su lugar entre los demás.
+    menuLibros = () => {
+      if (!el.hidden || ocupado) return;
+      ocupado = true;
+      timers.forEach(clearTimeout); timers = [];
+      const b = libros.querySelector('.libro[data-m="' + (S.modulo || 'ejecutivo') + '"]') || libros.querySelector('.libro');
+      el.classList.add('sinT', 'cierra', 'reabrir', 'fuera'); el.classList.remove('rapido');
+      el.hidden = false; libros.classList.remove('activo'); void el.offsetWidth;
+      // posición real del libro para calcular el zoom de regreso
+      const r = b.getBoundingClientRect();
+      b.style.setProperty('--mx', Math.round(innerWidth / 2 - (r.left + r.width / 2)) + 'px');
+      b.style.setProperty('--my', Math.round(innerHeight / 2 - (r.top + r.height / 2)) + 'px');
+      b.style.setProperty('--zs', Math.max(8, Math.round(Math.max(innerWidth / r.width, innerHeight / r.height) * 4.2)));
+      el.classList.add('eligiendo'); libros.classList.add('eligiendo', 'regresa');
+      b.classList.add('elegido', 'abre', 'pasa', 'zoom');
+      void el.offsetWidth;
+      el.classList.remove('sinT', 'fuera');                  // aparece el fondo del menú
+      en(250,  () => b.classList.remove('zoom'));             // sale de la página y se aleja
+      en(1000, () => b.classList.remove('pasa'));             // las hojas regresan
+      en(2400, () => { b.classList.add('cerrando'); b.classList.remove('abre'); });   // se cierra la tapa
+      en(3500, () => {                                        // vuelve a su sitio y reaparecen los otros libros
+        b.classList.remove('cerrando', 'elegido');
+        libros.classList.remove('eligiendo'); el.classList.remove('eligiendo');
+      });
+      en(4500, () => {
+        libros.classList.remove('regresa');
+        b.className = 'libro'; b.style.removeProperty('--mx'); b.style.removeProperty('--my'); b.style.removeProperty('--zs');
+        ocupado = false; libros.classList.add('activo');
+      });
     };
-    el.addEventListener('click', salir);
-    document.addEventListener('keydown', function k(e) { if (e.key === 'Escape' || e.key === 'Enter') { salir(); document.removeEventListener('keydown', k); } });
-    setTimeout(salir, dur);
+    activar(4200);
   }
 
+  window.__monitor = { S, render, cargar, cargarHistorico };
   initMapa();
   eventos();
   intro();

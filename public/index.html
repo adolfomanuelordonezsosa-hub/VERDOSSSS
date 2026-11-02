@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='white'/%3E%3Cpath d='M12 4h8v8h8v8h-8v8h-8v-8H4v-8h8z' fill='%23e30613'/%3E%3C/svg%3E">
 </head>
-<body>
+<body data-modulo="ejecutivo">
   <!-- Logo: si existe /logo-cruz-roja.png se usa ese archivo; si no, se dibuja la cruz -->
   <template id="logoFallback">
     <svg viewBox="0 0 40 40" class="logo-svg" role="img" aria-label="Cruz Roja Mexicana"><rect width="40" height="40" rx="9" fill="#fff"/><path d="M15 5h10v10h10v10H25v10H15V25H5V15h10z" fill="#e30613"/></svg>
@@ -44,92 +44,111 @@
     <div class="intro-skip">Clic para entrar</div>
   </div>
 
-  <!-- ===================== ENCABEZADO ===================== -->
+  <!-- ===================== ENCABEZADO + FILTROS ===================== -->
   <header class="top">
     <div class="brand">
       <div class="logo">
         <img src="/logo-cruz-roja.png" alt="Cruz Roja Mexicana" onerror="this.replaceWith(document.getElementById('logoFallback').content.cloneNode(true))">
       </div>
-      <div>
+      <div class="brand-txt">
         <h1>Monitor de Riesgo por Lluvias</h1>
-        <p>Decisiones que salvan vidas · Cruz Roja Mexicana · FCQI UABC</p>
+        <p>Decisiones que salvan vidas · Cruz Roja Mexicana · UABC</p>
       </div>
     </div>
+
+    <nav class="filters" aria-label="Filtros">
+      <label class="f">
+        <select id="fMunicipio" aria-label="Municipio" title="Municipio"></select>
+      </label>
+      <label class="f">
+        <select id="fPeriodo" aria-label="Periodo" title="Periodo">
+          <option value="todo">Todo el histórico</option>
+          <option value="anio">Este año</option>
+          <option value="12m">Últimos 12 meses</option>
+          <option value="5a">Últimos 5 años</option>
+        </select>
+      </label>
+      <div class="f">
+        <div class="seg seg-dark" id="fFuente" role="group" aria-label="Fuente" title="Fuente del reporte">
+          <button data-v="todas" class="on">Todas</button>
+          <button data-v="dependencia">Dependencias</button>
+          <button data-v="ciudadania">Ciudadanía</button>
+        </div>
+      </div>
+      <label class="f">
+        <select id="fCategoria" aria-label="Afectación" title="Afectación">
+          <option value="todas">Todas</option>
+          <option value="1">Personas</option>
+          <option value="2">Bienes públicos</option>
+          <option value="3">Bienes privados</option>
+          <option value="4">Ecología</option>
+        </select>
+      </label>
+      <div class="chips" id="chips"></div>
+    </nav>
+
     <div class="live" id="live" title="Los datos se actualizan solos conforme se llenan las hojas de Google">
       <span class="pulse"></span><span id="liveTxt">Conectando…</span>
     </div>
   </header>
 
-  <nav class="filters" aria-label="Filtros">
-    <label class="f">
-      <span>Municipio</span>
-      <select id="fMunicipio"></select>
-    </label>
-    <label class="f">
-      <span>Periodo</span>
-      <select id="fPeriodo">
-        <option value="todo">Todo el histórico</option>
-        <option value="anio">Este año</option>
-        <option value="12m">Últimos 12 meses</option>
-        <option value="5a">Últimos 5 años</option>
-      </select>
-    </label>
-    <div class="f">
-      <span>Fuente</span>
-      <div class="seg" id="fFuente" role="group">
-        <button data-v="todas" class="on">Todas</button>
-        <button data-v="dependencia">Dependencias</button>
-        <button data-v="ciudadania">Ciudadanía</button>
+  <!-- ===================== MAPA A PANTALLA COMPLETA ===================== -->
+  <main class="stage-map">
+    <div id="map" aria-label="Mapa de calor"></div>
+
+    <div class="map-ctrl">
+      <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
+        <button data-v="incidentes" class="on">Incidentes</button>
+        <button data-v="vidas">Muertes y rescates</button>
+        <button data-v="lluvia">Lluvia (mm)</button>
       </div>
+      <div class="seg seg-map seg-sub" id="ventana" role="group" aria-label="Ventana de lluvia" hidden>
+        <button data-v="pasado24">Últimas 24 h</button>
+        <button data-v="prox24" class="on">Próx. 24 h</button>
+        <button data-v="prox72">Próx. 72 h</button>
+      </div>
+      <div class="critico" id="critico" hidden></div>
     </div>
-    <label class="f">
-      <span>Afectación</span>
-      <select id="fCategoria">
-        <option value="todas">Todas</option>
-        <option value="1">Afectaciones a personas</option>
-        <option value="2">Bienes públicos</option>
-        <option value="3">Bienes privados</option>
-        <option value="4">Ecología</option>
-      </select>
-    </label>
-    <div class="chips" id="chips"></div>
-  </nav>
 
-  <main class="layout">
-    <section class="map-wrap" aria-label="Mapa de calor">
-      <div id="map"></div>
-      <div class="map-ctrl">
-        <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
-          <button data-v="incidentes" class="on">Incidentes</button>
-          <button data-v="vidas">Muertes y rescates</button>
-          <button data-v="lluvia">Lluvia (mm)</button>
-        </div>
-        <div class="seg seg-map seg-sub" id="ventana" role="group" aria-label="Ventana de lluvia" hidden>
-          <button data-v="pasado24">Últimas 24 h</button>
-          <button data-v="prox24" class="on">Próx. 24 h</button>
-          <button data-v="prox72">Próx. 72 h</button>
-        </div>
-        <div class="critico" id="critico" hidden></div>
-      </div>
-      <div class="legend" id="legend"></div>
-      <div class="map-bottom">
-        <div class="seg seg-map seg-base" id="bases" role="group" aria-label="Tipo de mapa">
-          <button data-v="claro" class="on">Claro</button>
-          <button data-v="oscuro">Oscuro</button>
-          <button data-v="satelite">Satélite</button>
-        </div>
-        <button class="map-btn" id="btnPuntos" aria-pressed="false" title="Mostrar u ocultar cada reporte">Ver reportes</button>
-      </div>
-    </section>
+    <div class="legend" id="legend"></div>
 
-    <aside class="panel">
-      <div class="tabs" role="tablist">
-        <button role="tab" data-m="ejecutivo" class="on">Ejecutivo</button>
-        <button role="tab" data-m="operativo">Operativo</button>
-        <button role="tab" data-m="comunicacion">Comunicación</button>
-        <button role="tab" data-m="londres">Protocolo Londres</button>
+    <div class="map-bottom">
+      <div class="seg seg-map seg-base" id="bases" role="group" aria-label="Tipo de mapa">
+        <button data-v="claro" class="on">Claro</button>
+        <button data-v="oscuro">Oscuro</button>
+        <button data-v="satelite">Satélite</button>
       </div>
-      <div class="panel-body" id="panel" role="tabpanel">
+      <button class="map-btn" id="btnPuntos" aria-pressed="false" title="Mostrar u ocultar cada reporte">Ver reportes</button>
+    </div>
+
+    <!-- Barra lateral con los 3 reportes -->
+    <nav class="rail" aria-label="Reportes">
+      <button data-m="ejecutivo" class="rail-btn r-ej" title="Reporte ejecutivo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        <span>Ejecutivo</span>
+      </button>
+      <button data-m="operativo" class="rail-btn r-op" title="Reporte operativo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 6 6 .9-4.5 4.3 1 6.3L12 16.6 6.5 19.5l1-6.3L3 8.9 9 8z"/></svg>
+        <span>Operativo</span>
+      </button>
+      <button data-m="comunicacion" class="rail-btn r-co" title="Comunicación social">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1zM16 8.5a5 5 0 0 1 0 7M19 5.5a9 9 0 0 1 0 13"/></svg>
+        <span>Comunicación</span>
+      </button>
+    </nav>
+
+    <!-- Panel lateral derecho -->
+    <aside class="drawer" id="drawer" aria-hidden="true">
+      <div class="drawer-hd">
+        <div>
+          <h2 id="drawerTitulo">Reporte ejecutivo</h2>
+          <p id="drawerSub">Situación general para quien decide</p>
+        </div>
+        <button class="drawer-x" id="drawerCerrar" aria-label="Cerrar panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="panel-body" id="panel">
         <div class="loading">Cargando datos…</div>
       </div>
     </aside>

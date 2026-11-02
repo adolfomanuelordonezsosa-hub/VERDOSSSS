@@ -20,7 +20,8 @@
     base: 'claro',
     introLista: false,
     enfocado: false,
-    grupoLondres: null,
+    panelAbierto: false,
+    critAbierto: (() => { try { return localStorage.getItem('critAbierto') !== '0'; } catch (e) { return true; } })(),
     primeraCarga: true,
   };
 
@@ -180,7 +181,7 @@
   function initMapa() {
     map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: true, zoomSnap: 0.25, wheelPxPerZoomLevel: 90 });
     L.control.zoom({ position: 'topright' }).addTo(map);
-    L.control.scale({ position: 'bottomright', imperial: false, maxWidth: 140 }).addTo(map);
+    L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(map);
     const Norte = L.Control.extend({ options: { position: 'topright' }, onAdd() {
       const d = L.DomUtil.create('div', 'norte');
       d.innerHTML = '<svg viewBox="0 0 40 40" aria-label="Norte"><circle cx="20" cy="20" r="18"/><path d="M20 6l6 16h-12z" class="n1"/><path d="M20 34l-6-12h12z" class="n2"/><text x="20" y="15.5" text-anchor="middle">N</text></svg>';
@@ -257,13 +258,17 @@
     if (!p) { card.hidden = true; return; }
     const icon = L.divIcon({ className: '', html: '<div class="crit-pin"><span></span><span></span><i></i></div>', iconSize: [0, 0] });
     L.marker([p.lat, p.lng], { icon, pane: 'critico', keyboard: false, interactive: false }).addTo(critLayer);
-    card.innerHTML = `<div class="ck"><span class="dotc"></span>Punto más crítico · ${esc(lugarTxt())}</div>
-      <div class="ct">${esc(p.colonia)}${p.calle ? `<small>${esc(p.calle)}</small>` : ''}</div>
-      <div class="cd">${p.n} reporte${p.n > 1 ? 's' : ''}${p.muertes ? ` · <b>${p.muertes} fallecimiento${p.muertes > 1 ? 's' : ''}</b>` : ''} · ${esc(p.tipo)}</div>
-      <div class="cb"><button id="btnIrCritico">Centrar</button><button id="btnVerMun">Ver ${S.municipio === 'Todo BC' ? 'todo BC' : 'municipio'}</button></div>`;
+    card.innerHTML = `<button class="ck" id="critToggle" aria-expanded="${S.critAbierto}" title="Mostrar u ocultar">
+        <span class="dotc"></span><span class="ckt">Punto más crítico${S.critAbierto ? ' · ' + esc(lugarTxt()) : ''}</span><span class="chev" aria-hidden="true"></span></button>
+      <div class="cbody">
+        <div class="ct">${esc(p.colonia)}${p.calle && p.calle !== lugarTxt() ? `<small>${esc(p.calle)}</small>` : ''}</div>
+        <div class="cd">${p.n} reporte${p.n > 1 ? 's' : ''}${p.muertes ? ` · <b>${p.muertes} fallecimiento${p.muertes > 1 ? 's' : ''}</b>` : ''} · ${esc(p.tipo)}</div>
+        <div class="cb"><button id="btnIrCritico">Centrar</button><button id="btnVerMun">Ver ${S.municipio === 'Todo BC' ? 'todo BC' : 'municipio'}</button></div>
+      </div>`;
+    card.classList.toggle('cerrado', !S.critAbierto);
     card.hidden = false;
     S._critico = p;
-    const z = S.municipio === 'Todo BC' ? 12 : 14;
+    const z = S.municipio === 'Todo BC' ? 12 : 13;
     if (animar) map.flyTo([p.lat, p.lng], z, { duration: 2.2, easeLinearity: 0.2 });
     else map.setView([p.lat, p.lng], z);
     S.enfocado = true;
@@ -553,87 +558,6 @@
       </div>`;
   }
 
-  // ------------------------------------------------------------ módulo PROTOCOLO DE LONDRES
-  function analisisGrupo(lista, g) {
-    const sub = lista.filter(i => i.grupo === g);
-    const F = S.data.catalogo.factores;
-    const peso = G(g).factores;
-    const score = {}; F.forEach(f => (score[f.id] = 0));
-    sub.forEach(i => F.forEach(f => (score[f.id] += i.severidad * (peso[f.id] || 0))));
-    // Propuestas ciudadanas suman evidencia al factor que mencionan
-    const dem = S.data.catalogo.demandas.map(d => ({ id: d.id, rx: new RegExp(d.re, 'i') }));
-    let menciones = 0;
-    sub.forEach(i => { if (!i.sugerencia) return; dem.forEach(d => { if (d.rx.test(i.sugerencia)) { score[d.id] += 10; menciones++; } }); });
-    const max = Math.max(1, ...Object.values(score));
-    return { sub, factores: F.map(f => ({ ...f, v: Math.round((score[f.id] / max) * 100) })).sort((a, b) => b.v - a.v), menciones };
-  }
-  function planAccion(lista) {
-    const ids = Object.keys(S.data.catalogo.grupos).filter(g => g !== 'otros');
-    const filas = ids.map(g => {
-      const sub = lista.filter(i => i.grupo === g);
-      return { g, n: sub.length, sev: sumBy(sub, i => i.severidad), muertes: sumBy(sub, i => i.muertes), zonas: colonias(sub).slice(0, 3).map(c => c.colonia) };
-    }).filter(f => f.n).sort((a, b) => b.sev - a.sev);
-    const maxS = filas[0] ? filas[0].sev : 1;
-    filas.forEach(f => { const r = f.sev / maxS; f.prio = (f.muertes || r >= 0.5) ? 'alta' : r >= 0.2 ? 'media' : 'baja'; });
-    return filas;
-  }
-  function modLondres(lista) {
-    const plan = planAccion(lista);
-    if (!plan.length) return '<div class="empty">Sin incidentes para analizar con los filtros actuales.</div>';
-    if (!S.grupoLondres || !plan.find(p => p.g === S.grupoLondres)) S.grupoLondres = plan[0].g;
-    const g = S.grupoLondres; const info = G(g);
-    const a = analisisGrupo(lista, g);
-    const cols = colonias(a.sub).slice(0, 3);
-    return `
-      <div class="flow">
-        <div><b>1. Incidente</b>Qué pasó y dónde</div>
-        <div><b>2. Barreras</b>Qué falló o faltó</div>
-        <div><b>3. Factores</b>Por qué ocurrió</div>
-        <div class="on"><b>4. Plan</b>Correctivo y preventivo</div>
-      </div>
-      <div class="sec">
-        <h3>Incidente a analizar</h3>
-        <select id="selLondres" style="width:100%">${plan.map(p => `<option value="${p.g}" ${p.g === g ? 'selected' : ''}>${esc(G(p.g).nombre)} · ${p.n} casos</option>`).join('')}</select>
-        <div class="mini-kpis">
-          <div><b>${fmt(a.sub.length)}</b>incidentes</div>
-          <div><b style="${sumBy(a.sub, i => i.muertes) ? 'color:var(--critical)' : ''}">${fmt(sumBy(a.sub, i => i.muertes))}</b>fallecimientos</div>
-          <div><b>${fmt(sumBy(a.sub, i => i.personas))}</b>personas afectadas</div>
-        </div>
-        ${cols.length ? `<p class="note">Zonas más afectadas: ${cols.map(c => esc(c.colonia)).join(', ')}.</p>` : ''}
-      </div>
-      <div class="sec">
-        <h3>Barreras que fallaron o faltaron</h3>
-        ${info.barreras.map(b => `<div class="barrier"><i>✕</i><span>${esc(b)}</span></div>`).join('')}
-      </div>
-      <div class="sec">
-        <h3>Factores contributivos <small>peso relativo</small></h3>
-        <div class="bars">${a.factores.map(f => barra(`${esc(f.nombre)}<small>${esc(f.londres)}</small>`, f.v, 100, '%')).join('')}</div>
-        <p class="note">Estimado a partir de la gravedad de cada tipo de incidente y de ${a.menciones} propuesta(s) ciudadana(s). Es una guía para la sesión de análisis, no sustituye la entrevista con el personal que atendió.</p>
-      </div>
-      <div class="sec">
-        <h3>Plan de acción <small><button class="btn" id="csvPlan" style="padding:3px 9px">Descargar CSV</button></small></h3>
-        ${plan.map(p => `<div class="capa">
-          <div class="hd"><b>${esc(G(p.g).nombre)}</b><span class="prio ${p.prio}">Prioridad ${p.prio}</span></div>
-          <div class="ac"><span class="c">Correctiva</span>${esc(G(p.g).correctiva)}</div>
-          <div class="ac"><span class="p">Preventiva</span>${esc(G(p.g).preventiva)}</div>
-          <div class="ft"><span><b>Responsable:</b> ${esc(G(p.g).responsable)}</span>
-          <span><b>Plazo:</b> correctiva antes del próximo evento · preventiva pre-temporada (1–6 meses)</span>
-          ${p.zonas.length ? `<span><b>Zonas prioritarias:</b> ${p.zonas.map(esc).join(', ')}</span>` : ''}
-          <span><b>Evidencia:</b> ${p.n} incidentes${p.muertes ? ` · ${p.muertes} fallecimiento(s)` : ''}</span></div>
-        </div>`).join('')}
-      </div>`;
-  }
-  function descargarPlan() {
-    const plan = planAccion(filtrar());
-    const q = s => `"${String(s).replace(/"/g, '""')}"`;
-    const rows = [['Prioridad', 'Grupo', 'Acción correctiva', 'Acción preventiva', 'Responsable', 'Zonas prioritarias', 'Incidentes', 'Fallecimientos']];
-    plan.forEach(p => rows.push([p.prio, G(p.g).nombre, G(p.g).correctiva, G(p.g).preventiva, G(p.g).responsable, p.zonas.join('; '), p.n, p.muertes]));
-    const blob = new Blob(['﻿' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = `plan-accion-${lugarTxt().replace(/\s+/g, '-').toLowerCase()}.csv`; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
-
   // ------------------------------------------------------------ render
   function pintarChips() {
     const ch = [];
@@ -648,7 +572,7 @@
     pintarChips();
     pintarMapa(lista);
     const scroll = $('#panel').scrollTop;
-    const html = { ejecutivo: modEjecutivo, operativo: modOperativo, comunicacion: modComunicacion, londres: modLondres }[S.modulo](lista);
+    const html = { ejecutivo: modEjecutivo, operativo: modOperativo, comunicacion: modComunicacion }[S.modulo](lista);
     $('#panel').innerHTML = html;
     if (opts.mantenerScroll) $('#panel').scrollTop = scroll;
     activarColumnas($('#panel'));
@@ -661,7 +585,7 @@
     el.classList.toggle('ok', !errores.length); el.classList.toggle('err', !!errores.length);
     $('#liveTxt').textContent = errores.length
       ? `Error en ${errores.length} hoja(s): ${errores[0].error}`
-      : `En vivo · ${fmt(d.incidentes.length)} reportes · actualizado ${hace(d.actualizado)}`;
+      : `En vivo · ${fmt(d.incidentes.length)} reportes · ${hace(d.actualizado)}`;
   }
 
   // ------------------------------------------------------------ eventos
@@ -686,30 +610,47 @@
       ponerBase(); pintarMapa(filtrar());
     });
     $('#critico').addEventListener('click', e => {
-      if (e.target.id === 'btnIrCritico' && S._critico) map.flyTo([S._critico.lat, S._critico.lng], S.municipio === 'Todo BC' ? 12 : 14, { duration: 1.2 });
+      if (e.target.closest('#critToggle')) {
+        S.critAbierto = !S.critAbierto; try { localStorage.setItem('critAbierto', S.critAbierto ? '1' : '0'); } catch (err) {}
+        $('#critico').classList.toggle('cerrado', !S.critAbierto);
+        e.target.closest('#critToggle').setAttribute('aria-expanded', S.critAbierto);
+        $('#critico .ckt').textContent = 'Punto más crítico' + (S.critAbierto ? ' · ' + lugarTxt() : '');
+        return;
+      }
+      if (e.target.id === 'btnIrCritico' && S._critico) map.flyTo([S._critico.lat, S._critico.lng], S.municipio === 'Todo BC' ? 12 : 13, { duration: 1.2 });
       if (e.target.id === 'btnVerMun') { const v = VISTAS[S.municipio] || VISTAS['Todo BC']; map.flyTo(v.c, v.z, { duration: 1.2 }); }
     });
     $('#btnPuntos').addEventListener('click', e => {
       S.puntos = !S.puntos; e.currentTarget.setAttribute('aria-pressed', S.puntos); pintarPuntos(filtrar()); pintarLeyenda();
     });
-    document.querySelector('.tabs').addEventListener('click', e => {
-      const b = e.target.closest('button'); if (!b) return;
-      S.modulo = b.dataset.m; document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+    const abrirPanel = (m) => {
+      if (S.panelAbierto && S.modulo === m) return cerrarPanel();
+      S.modulo = m; S.panelAbierto = true;
+      document.body.dataset.modulo = m;
+      document.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('on', x.dataset.m === m));
+      $('#drawer').classList.add('abierto'); $('#drawer').setAttribute('aria-hidden', 'false');
+      $('#drawerTitulo').textContent = { ejecutivo: 'Reporte ejecutivo', operativo: 'Reporte operativo', comunicacion: 'Comunicación social' }[m];
+      $('#drawerSub').textContent = { ejecutivo: 'Situación general para quien decide', operativo: 'Bomberos · Cruz Roja · Protección Civil', comunicacion: 'Mensajes para la población' }[m];
       render(); $('#panel').scrollTop = 0;
-    });
+    };
+    const cerrarPanel = () => {
+      S.panelAbierto = false; $('#drawer').classList.remove('abierto'); $('#drawer').setAttribute('aria-hidden', 'true');
+      document.querySelectorAll('[data-m]').forEach(x => x.classList.remove('on'));
+    };
+    document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => abrirPanel(b.dataset.m)));
+    $('#drawerCerrar').addEventListener('click', cerrarPanel);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.panelAbierto && !$('#intro')) cerrarPanel(); });
     $('#chips').addEventListener('click', e => { const b = e.target.closest('[data-quitar]'); if (b) { S[b.dataset.quitar] = null; render({ mantenerScroll: true }); } });
     $('#panel').addEventListener('click', e => {
-      const t = e.target.closest('[data-col],[data-ll],[data-grupo],[data-tipo],[data-copy],#copyBol,#csvPlan');
+      const t = e.target.closest('[data-col],[data-ll],[data-grupo],[data-tipo],[data-copy],#copyBol');
       if (!t) return;
       if (t.id === 'copyBol') return copiar($('#bol').value);
-      if (t.id === 'csvPlan') return descargarPlan();
       if (t.dataset.copy) return copiar(t.dataset.copy);
       if (t.dataset.ll) { const [la, lo] = t.dataset.ll.split(',').map(Number); map.setView([la, lo], 16); return; }
       if (t.dataset.col != null) { const c = S._cols[Number(t.dataset.col)]; if (c) zoomA(c.pts); return; }
       if (t.dataset.grupo) { S.grupo = S.grupo === t.dataset.grupo ? null : t.dataset.grupo; render({ mantenerScroll: true }); return; }
       if (t.dataset.tipo) { S.tipo = S.tipo === t.dataset.tipo ? null : t.dataset.tipo; render({ mantenerScroll: true }); }
     });
-    $('#panel').addEventListener('change', e => { if (e.target.id === 'selLondres') { S.grupoLondres = e.target.value; render({ mantenerScroll: true }); } });
   }
 
   function llenarMunicipios() {

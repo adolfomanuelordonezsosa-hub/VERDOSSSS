@@ -16,7 +16,10 @@
     modulo: 'ejecutivo',
     capa: 'incidentes',
     ventana: 'prox24',
-    puntos: true,
+    puntos: false,
+    base: 'claro',
+    introLista: false,
+    enfocado: false,
     grupoLondres: null,
     primeraCarga: true,
   };
@@ -32,8 +35,8 @@
     'San Quintín': { c: [30.5, -115.8], z: 9 },
     'San Felipe': { c: [30.9, -114.9], z: 9 },
   };
-  const GRAD_INCIDENTES = { 0.15: '#1a9850', 0.35: '#91cf60', 0.55: '#fee08b', 0.75: '#fc8d59', 0.95: '#d73027' };
-  const GRAD_VIDAS = { 0.2: '#fdd49e', 0.45: '#fc8d59', 0.7: '#e34a33', 0.95: '#7f0000' };
+  const GRAD_INCIDENTES = { 0.0: '#2fa84f', 0.3: '#7cc242', 0.5: '#d9e021', 0.68: '#ffd42a', 0.82: '#ff8a1e', 1.0: '#e0181b' };
+  const GRAD_VIDAS = { 0.0: '#fde0b6', 0.35: '#fdae61', 0.6: '#f46d43', 0.8: '#d73027', 1.0: '#7f0000' };
   const GRAD_LLUVIA = { 0.1: '#cde2fb', 0.35: '#86b6ef', 0.6: '#3987e5', 0.8: '#1c5cab', 1.0: '#0d366b' };
 
   // ------------------------------------------------------------ utilidades
@@ -156,40 +159,70 @@
   }
 
   // ------------------------------------------------------------ mapa
-  let map, heat, dots, rainLabels;
+  let map, heat, dots, rainLabels, critLayer, baseLayers = [];
+  const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  const ATTR = 'Mapa: Esri, HERE, Garmin, &copy; OpenStreetMap · Lluvia: Open-Meteo';
+  const BASES = {
+    claro: { base: 'Canvas/World_Light_Gray_Base', ref: 'Canvas/World_Light_Gray_Reference', max: 16 },
+    oscuro: { base: 'Canvas/World_Dark_Gray_Base', ref: 'Canvas/World_Dark_Gray_Reference', max: 16 },
+    satelite: { base: 'World_Imagery', ref: 'Reference/World_Boundaries_and_Places', max: 18 },
+  };
+
+  function ponerBase() {
+    baseLayers.forEach(l => map.removeLayer(l)); baseLayers = [];
+    const b = BASES[S.base];
+    const opt = z => ({ maxNativeZoom: b.max, maxZoom: 19, attribution: z ? ATTR : '', crossOrigin: true });
+    baseLayers.push(L.tileLayer(ESRI + b.base + '/MapServer/tile/{z}/{y}/{x}', opt(true)).addTo(map));
+    baseLayers.push(L.tileLayer(ESRI + b.ref + '/MapServer/tile/{z}/{y}/{x}', { ...opt(false), pane: 'etiquetas' }).addTo(map));
+    document.body.dataset.base = S.base;
+  }
+
   function initMapa() {
-    map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: true });
+    map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: true, zoomSnap: 0.25, wheelPxPerZoomLevel: 90 });
     L.control.zoom({ position: 'topright' }).addTo(map);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-      maxZoom: 19, subdomains: 'abcd',
-      attribution: '&copy; OpenStreetMap &copy; CARTO · Lluvia: Open-Meteo',
-    }).addTo(map);
+    L.control.scale({ position: 'bottomright', imperial: false, maxWidth: 140 }).addTo(map);
+    const Norte = L.Control.extend({ options: { position: 'topright' }, onAdd() {
+      const d = L.DomUtil.create('div', 'norte');
+      d.innerHTML = '<svg viewBox="0 0 40 40" aria-label="Norte"><circle cx="20" cy="20" r="18"/><path d="M20 6l6 16h-12z" class="n1"/><path d="M20 34l-6-12h12z" class="n2"/><text x="20" y="15.5" text-anchor="middle">N</text></svg>';
+      return d; } });
+    new Norte().addTo(map);
+    map.createPane('etiquetas'); map.getPane('etiquetas').style.zIndex = 430; map.getPane('etiquetas').style.pointerEvents = 'none';
     map.createPane('puntos'); map.getPane('puntos').style.zIndex = 450;
+    map.createPane('critico'); map.getPane('critico').style.zIndex = 620;
     S._rend = L.canvas({ pane: 'puntos', padding: 0.3 });
+    ponerBase();
     dots = L.layerGroup().addTo(map);
     rainLabels = L.layerGroup().addTo(map);
+    critLayer = L.layerGroup().addTo(map);
     const v = VISTAS[S.municipio]; map.setView(v.c, v.z);
-    map.on('zoomend', () => pintarPuntos(filtrar()));
+    let t; map.on('zoomend', () => { clearTimeout(t); t = setTimeout(() => S.data && pintarMapa(filtrar()), 60); });
+  }
+
+  // Radio del calor según el zoom: se ve continuo de lejos y detallado de cerca
+  function radioCalor() {
+    const z = map.getZoom();
+    return Math.round(Math.max(14, Math.min(55, 24 * Math.pow(1.32, z - 11))));
   }
 
   function pintarMapa(lista) {
     if (heat) { map.removeLayer(heat); heat = null; }
     rainLabels.clearLayers();
-    let pts = [], opt = { radius: 22, blur: 18, minOpacity: 0.25, maxZoom: 13 };
+    const r = radioCalor();
+    let pts = [], opt = { radius: r, blur: Math.round(r * 0.9), minOpacity: 0.3, maxZoom: 13 };
     if (S.capa === 'incidentes') {
-      pts = lista.filter(i => i.lat != null).map(i => [i.lat, i.lng, 0.5 + i.severidad / 20]);
-      opt = { ...opt, gradient: GRAD_INCIDENTES, max: 1.6 };
+      pts = lista.filter(i => i.lat != null).map(i => [i.lat, i.lng, 0.45 + i.severidad / 18]);
+      opt = { ...opt, gradient: GRAD_INCIDENTES, max: 1.25 };
     } else if (S.capa === 'vidas') {
       pts = lista.filter(i => i.lat != null && (i.fatal || i.grupos.includes('personas')))
-        .map(i => [i.lat, i.lng, i.fatal ? 1 : 0.45]);
-      opt = { ...opt, gradient: GRAD_VIDAS, max: 1.2, radius: 26 };
+        .map(i => [i.lat, i.lng, i.fatal ? 1 : 0.5]);
+      opt = { ...opt, gradient: GRAD_VIDAS, max: 1.1, radius: Math.round(r * 1.15), blur: r };
     } else {
       const U = S.data.umbrales;
       const lp = S.data.lluvia.puntos || [];
       const tope = Math.max(U.alerta, ...lp.map(p => p[S.ventana] || 0));
       pts = lp.filter(p => (p[S.ventana] || 0) > 0).map(p => [p.lat, p.lng, (p[S.ventana] || 0) / tope]);
       const z = map.getZoom();
-      opt = { radius: z >= 10 ? 70 : 45, blur: z >= 10 ? 60 : 38, minOpacity: 0.15, maxZoom: 9, gradient: GRAD_LLUVIA, max: 1 };
+      opt = { radius: z >= 10 ? 80 : 50, blur: z >= 10 ? 70 : 42, minOpacity: 0.15, maxZoom: 9, gradient: GRAD_LLUVIA, max: 1 };
       lp.filter(p => p.tipo !== 'malla').forEach(p => {
         if (S.municipio !== 'Todo BC' && p.municipio !== S.municipio && p.tipo === 'zona') return;
         if (S.municipio !== 'Todo BC' && p.municipio === S.municipio && p.tipo === 'municipio' && lp.some(z => z.tipo === 'zona' && z.municipio === S.municipio)) return;
@@ -199,10 +232,45 @@
     }
     if (pts.length) {
       heat = L.heatLayer(pts, opt).addTo(map);
-      if (heat._canvas) heat._canvas.style.opacity = S.capa === 'lluvia' ? '0.55' : '0.85';
+      if (heat._canvas) heat._canvas.style.opacity = S.capa === 'lluvia' ? '0.6' : (S.base === 'satelite' ? '0.78' : '0.9');
     }
     pintarPuntos(lista);
     pintarLeyenda();
+  }
+
+  // ------------------------------------------------------------ punto más crítico
+  function puntoCritico(lista) {
+    const rec = puntosRecurrentes(lista);
+    if (rec.length) return { ...rec[0], fuenteCalc: 'recurrente' };
+    const c = colonias(lista).find(x => x.pts.length);
+    if (!c) return null;
+    const lat = c.pts.reduce((a, p) => a + p[0], 0) / c.pts.length, lng = c.pts.reduce((a, p) => a + p[1], 0) / c.pts.length;
+    return { lat, lng, n: c.n, colonia: c.colonia, calle: '', muertes: c.muertes, tipo: G([...c.grupos.entries()].sort((a, b) => b[1] - a[1])[0][0]).nombre, anios: [] };
+  }
+
+  function enfocarCritico(animar = true) {
+    if (!S.data || !map) return;
+    const lista = filtrar();
+    const p = puntoCritico(lista);
+    critLayer.clearLayers();
+    const card = $('#critico');
+    if (!p) { card.hidden = true; return; }
+    const icon = L.divIcon({ className: '', html: '<div class="crit-pin"><span></span><span></span><i></i></div>', iconSize: [0, 0] });
+    L.marker([p.lat, p.lng], { icon, pane: 'critico', keyboard: false, interactive: false }).addTo(critLayer);
+    card.innerHTML = `<div class="ck"><span class="dotc"></span>Punto más crítico · ${esc(lugarTxt())}</div>
+      <div class="ct">${esc(p.colonia)}${p.calle ? `<small>${esc(p.calle)}</small>` : ''}</div>
+      <div class="cd">${p.n} reporte${p.n > 1 ? 's' : ''}${p.muertes ? ` · <b>${p.muertes} fallecimiento${p.muertes > 1 ? 's' : ''}</b>` : ''} · ${esc(p.tipo)}</div>
+      <div class="cb"><button id="btnIrCritico">Centrar</button><button id="btnVerMun">Ver ${S.municipio === 'Todo BC' ? 'todo BC' : 'municipio'}</button></div>`;
+    card.hidden = false;
+    S._critico = p;
+    const z = S.municipio === 'Todo BC' ? 12 : 14;
+    if (animar) map.flyTo([p.lat, p.lng], z, { duration: 2.2, easeLinearity: 0.2 });
+    else map.setView([p.lat, p.lng], z);
+    S.enfocado = true;
+  }
+
+  function quizasEnfocar() {
+    if (S.introLista && S.data && !S.enfocado) setTimeout(() => enfocarCritico(true), 250);
   }
 
   function pintarPuntos(lista) {
@@ -600,10 +668,10 @@
   function eventos() {
     $('#fMunicipio').addEventListener('change', e => {
       S.municipio = e.target.value; S.tipo = null; S.grupo = null;
-      const v = VISTAS[S.municipio] || VISTAS['Todo BC']; map.setView(v.c, v.z); render();
+      render(); enfocarCritico(true);
     });
-    $('#fPeriodo').addEventListener('change', e => { S.periodo = e.target.value; render(); });
-    $('#fCategoria').addEventListener('change', e => { S.categoria = e.target.value; render(); });
+    $('#fPeriodo').addEventListener('change', e => { S.periodo = e.target.value; render(); enfocarCritico(true); });
+    $('#fCategoria').addEventListener('change', e => { S.categoria = e.target.value; render(); enfocarCritico(true); });
     const seg = (id, key, after) => $(id).addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       S[key] = b.dataset.v; $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
@@ -612,6 +680,15 @@
     seg('#fFuente', 'fuente');
     seg('#capa', 'capa', () => { $('#ventana').hidden = S.capa !== 'lluvia'; $('#btnPuntos').hidden = S.capa === 'lluvia'; });
     seg('#ventana', 'ventana');
+    $('#bases').addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      S.base = b.dataset.v; $('#bases').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      ponerBase(); pintarMapa(filtrar());
+    });
+    $('#critico').addEventListener('click', e => {
+      if (e.target.id === 'btnIrCritico' && S._critico) map.flyTo([S._critico.lat, S._critico.lng], S.municipio === 'Todo BC' ? 12 : 14, { duration: 1.2 });
+      if (e.target.id === 'btnVerMun') { const v = VISTAS[S.municipio] || VISTAS['Todo BC']; map.flyTo(v.c, v.z, { duration: 1.2 }); }
+    });
     $('#btnPuntos').addEventListener('click', e => {
       S.puntos = !S.puntos; e.currentTarget.setAttribute('aria-pressed', S.puntos); pintarPuntos(filtrar()); pintarLeyenda();
     });
@@ -650,10 +727,10 @@
       const d = await r.json();
       const nueva = d.incidentes.length + '|' + (d.incidentes.map(i => i.id).join(',').length) + '|' + (d.lluvia.actualizado || '');
       S.data = d;
-      if (S.primeraCarga) { llenarMunicipios(); S.primeraCarga = false; render(); }
+      if (S.primeraCarga) { llenarMunicipios(); S.primeraCarga = false; render(); quizasEnfocar(); }
       else if (nueva !== firma) {
         const antes = Number(firma.split('|')[0] || 0);
-        llenarMunicipios(); render({ mantenerScroll: true });
+        llenarMunicipios(); render({ mantenerScroll: true }); if (S.enfocado) enfocarCritico(false);
         if (d.incidentes.length > antes) toast(`${d.incidentes.length - antes} reporte(s) nuevo(s)`);
       }
       firma = nueva;
@@ -668,7 +745,24 @@
   }
   setInterval(() => { if (S.data) pintarLive(); }, 30000);
 
+  // ------------------------------------------------------------ animación de entrada
+  function intro() {
+    const el = $('#intro');
+    const reducido = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const dur = reducido ? 1200 : 5200;
+    let listo = false;
+    const salir = () => {
+      if (listo) return; listo = true;
+      el.classList.add('fuera');
+      setTimeout(() => { el.remove(); S.introLista = true; map.invalidateSize(); quizasEnfocar(); }, 700);
+    };
+    el.addEventListener('click', salir);
+    document.addEventListener('keydown', function k(e) { if (e.key === 'Escape' || e.key === 'Enter') { salir(); document.removeEventListener('keydown', k); } });
+    setTimeout(salir, dur);
+  }
+
   initMapa();
   eventos();
+  intro();
   cargar();
 })();

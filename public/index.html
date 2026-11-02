@@ -3,24 +3,56 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Monitor de Riesgo por Lluvias · Baja California</title>
-  <meta name="description" content="Dashboard en vivo de incidentes hidrometeorológicos en Baja California para la toma de decisiones.">
+  <title>Decisiones que salvan vidas · Monitor de Riesgo por Lluvias BC</title>
+  <meta name="description" content="Dashboard en vivo de incidentes hidrometeorológicos en Baja California para la toma de decisiones. Cruz Roja Mexicana · UABC.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d62828'/%3E%3Cpath d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='white'/%3E%3Cpath d='M12 4h8v8h8v8h-8v8h-8v-8H4v-8h8z' fill='%23e30613'/%3E%3C/svg%3E">
 </head>
 <body>
+  <!-- Logo: si existe /logo-cruz-roja.png se usa ese archivo; si no, se dibuja la cruz -->
+  <template id="logoFallback">
+    <svg viewBox="0 0 40 40" class="logo-svg" role="img" aria-label="Cruz Roja Mexicana"><rect width="40" height="40" rx="9" fill="#fff"/><path d="M15 5h10v10h10v10H25v10H15V25H5V15h10z" fill="#e30613"/></svg>
+  </template>
+
+  <!-- ===================== ANIMACIÓN DE ENTRADA ===================== -->
+  <div id="intro" class="intro" aria-label="Decisiones que salvan vidas">
+    <div class="stage">
+      <svg class="drop" viewBox="0 0 60 84" aria-hidden="true">
+        <defs>
+          <linearGradient id="gGota" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#e6f3ff"/><stop offset=".45" stop-color="#7cc0ff"/><stop offset="1" stop-color="#1f6fd1"/>
+          </linearGradient>
+        </defs>
+        <path d="M30 2C30 2 5 37 5 55a25 25 0 0 0 50 0C55 37 30 2 30 2z" fill="url(#gGota)"/>
+        <ellipse cx="21" cy="52" rx="5" ry="9" fill="#fff" opacity=".55" transform="rotate(18 21 52)"/>
+      </svg>
+      <div class="water" aria-hidden="true">
+        <span class="pool"></span>
+        <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span><span class="ring r4"></span>
+        <span class="spl s1"></span><span class="spl s2"></span><span class="spl s3"></span><span class="spl s4"></span><span class="spl s5"></span>
+      </div>
+    </div>
+    <div class="intro-title">
+      <div class="intro-logo"><img src="/logo-cruz-roja.png" alt="Cruz Roja Mexicana" onerror="this.replaceWith(document.getElementById('logoFallback').content.cloneNode(true))"></div>
+      <h2>Decisiones que salvan vidas</h2>
+      <p><span class="cr">Cruz Roja Mexicana</span><span class="sep"></span>UABC</p>
+    </div>
+    <div class="intro-skip">Clic para entrar</div>
+  </div>
+
+  <!-- ===================== ENCABEZADO ===================== -->
   <header class="top">
     <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#d62828"/><path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z" fill="#fff"/></svg>
+      <div class="logo">
+        <img src="/logo-cruz-roja.png" alt="Cruz Roja Mexicana" onerror="this.replaceWith(document.getElementById('logoFallback').content.cloneNode(true))">
       </div>
       <div>
         <h1>Monitor de Riesgo por Lluvias</h1>
-        <p>Baja California · Cruz Roja Mexicana Tijuana · FCQI UABC</p>
+        <p>Decisiones que salvan vidas · Cruz Roja Mexicana · FCQI UABC</p>
       </div>
     </div>
     <div class="live" id="live" title="Los datos se actualizan solos conforme se llenan las hojas de Google">
@@ -77,9 +109,17 @@
           <button data-v="prox24" class="on">Próx. 24 h</button>
           <button data-v="prox72">Próx. 72 h</button>
         </div>
+        <div class="critico" id="critico" hidden></div>
       </div>
       <div class="legend" id="legend"></div>
-      <button class="map-btn" id="btnPuntos" aria-pressed="true" title="Mostrar u ocultar cada reporte">Ver reportes</button>
+      <div class="map-bottom">
+        <div class="seg seg-map seg-base" id="bases" role="group" aria-label="Tipo de mapa">
+          <button data-v="claro" class="on">Claro</button>
+          <button data-v="oscuro">Oscuro</button>
+          <button data-v="satelite">Satélite</button>
+        </div>
+        <button class="map-btn" id="btnPuntos" aria-pressed="false" title="Mostrar u ocultar cada reporte">Ver reportes</button>
+      </div>
     </section>
 
     <aside class="panel">

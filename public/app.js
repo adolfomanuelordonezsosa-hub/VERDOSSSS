@@ -175,9 +175,9 @@
     magma: ['#2c115f', '#51127c', '#721f81', '#932b80', '#b73779', '#d8456c', '#f1605d', '#fc8961', '#feb078', '#fed799', '#fcfdbf'],
     termico: ['#1b0c41', '#4a0c6b', '#781c6d', '#a52c60', '#cf4446', '#ed6925', '#fb9b06', '#f7d13d', '#fcffa4'],
   };
-  const CFG_DEF = { bw: 1500, classes: 12, floor: 3, palette: 'clasico', edges: true, dots: true, hover: true, colonias: true, modo: 'calor' };
-  const CFG = (() => { try { return { ...CFG_DEF, ...JSON.parse(localStorage.getItem('ajustesMapa2') || '{}') }; } catch (e) { return { ...CFG_DEF }; } })();
-  const guardarCFG = () => { try { localStorage.setItem('ajustesMapa2', JSON.stringify(CFG)); } catch (e) {} };
+  const CFG_DEF = { bw: 1500, classes: 12, floor: 3, palette: 'clasico', edges: true, dots: true, hover: true, colonias: true, modo: 'calorcol' };
+  const CFG = (() => { try { return { ...CFG_DEF, ...JSON.parse(localStorage.getItem('ajustesMapa3') || '{}') }; } catch (e) { return { ...CFG_DEF }; } })();
+  const guardarCFG = () => { try { localStorage.setItem('ajustesMapa3', JSON.stringify(CFG)); } catch (e) {} };
 
   const hexRGB = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
   function rampa(stops, n) {
@@ -204,6 +204,7 @@
   }
   // Radio del kernel en metros según el zoom: de lejos se ve la distribución general, de cerca el detalle
   const bandwidth = z => Math.max(60, CFG.bw * Math.pow(2, (12 - z) * 0.55));
+  const modoCalor = () => CFG.modo !== 'colonias';
   const fmtD = v => (v >= 100 ? Math.round(v).toLocaleString('es-MX') : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 
   // ------------------------------------------------------------ capa de calor HD por franjas
@@ -253,7 +254,7 @@
       const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / Math.pow(2, z + 8);
       const col = colores();
       this._req = {
-        id: ++this._seq, z, pad, W, H, mpp, col,
+        id: ++this._seq, z, pad, W, H, mpp, col, o,
         layerTL: map.containerPointToLayerPoint([-pad, -pad]),
         bounds: L.latLngBounds(map.containerPointToLatLng([-pad, H + pad]), map.containerPointToLatLng([W + pad, -pad])),
       };
@@ -270,8 +271,9 @@
       c.width = hc.width = d.DW; c.height = hc.height = d.DH;
       for (const el of [c, hc]) { el.style.width = CW + 'px'; el.style.height = CH + 'px'; }
       const ctx = c.getContext('2d');
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
       d.cls = new Int8Array(d.cls); d.g = new Float32Array(d.g); d.vis = new Float32Array(d.vis);
+      if (CFG.modo === 'calorcol' && COLS.zonas.length) this._recortarPorColonias(d, q);
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
       if (CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
       L.DomUtil.setPosition(this._wrap, q.layerTL);
       this._shown = q; this._data = d;
@@ -281,6 +283,69 @@
       const st = $('#ajStats');
       if (st) st.innerHTML = `${fmt(this._items.length)} eventos con ubicación · ${fmt(d.vis.length / 3)} en pantalla<br>Render ${d.stage} ${d.DW}×${d.DH} px · ${d.ms.toFixed(0)} ms · radio ${Math.round(bandwidth(q.z))} m`;
       if (lastMouse) this.hover(lastMouse);
+    },
+    // Calor por colonia: el calor se recorta a los polígonos de colonias y cada colonia queda
+    // separada por una línea fina, así se lee por polígono sin perder las franjas de densidad.
+    _recortarPorColonias(d, q) {
+      const DW = d.DW, DH = d.DH;
+      const c = this._mc || (this._mc = document.createElement('canvas'));
+      if (c.width !== DW || c.height !== DH) { c.width = DW; c.height = DH; }
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, DW, DH);
+      const k = Math.pow(2, q.z), dpr = d.dpr, offX = q.pad - q.o.x, offY = q.pad - q.o.y;
+      const b = q.bounds, S0 = b.getSouth(), N0 = b.getNorth(), W0 = b.getWest(), E0 = b.getEast();
+      const todo = new Path2D();
+      // 1) Cada colonia se pinta con un color que codifica su número (id + 1)
+      for (const z of COLS.zonas) {
+        if (z.bb[2] < S0 || z.bb[0] > N0 || z.bb[3] < W0 || z.bb[1] > E0) continue;
+        if (!z.p0) z.p0 = z.polys.map(pl => pl.map(r => { const a = new Float64Array(r.length * 2); r.forEach((ll, i) => { const p = this._map.project(ll, 0); a[2 * i] = p.x; a[2 * i + 1] = p.y; }); return a; }));
+        const path = new Path2D();
+        for (const pl of z.p0) for (const r of pl) {
+          for (let i = 0; i < r.length; i += 2) {
+            const px = (r[i] * k + offX) * dpr, py = (r[i + 1] * k + offY) * dpr;
+            i ? path.lineTo(px, py) : path.moveTo(px, py);
+          }
+          path.closePath();
+        }
+        const id = z.i + 1;
+        x.fillStyle = `rgb(${id & 255},${id >> 8},0)`;
+        x.fill(path, 'evenodd');
+        todo.addPath(path);
+      }
+      // 2) Separación fina entre colonias
+      x.globalCompositeOperation = 'destination-out';
+      x.lineWidth = Math.max(1.5, 1.6 * dpr); x.lineJoin = 'round';
+      x.stroke(todo);
+      x.globalCompositeOperation = 'source-over';
+      const m = x.getImageData(0, 0, DW, DH).data, cls = d.cls, n = DW * DH;
+      const zid = new Int16Array(n), NZ = COLS.zonas.length + 1;
+      const suma = new Float32Array(NZ), cuenta = new Uint32Array(NZ);
+      for (let i = 0, o = 0; i < n; i++, o += 4) {
+        if (m[o + 3] < 250) { zid[i] = 0; continue; }
+        const id = m[o] + (m[o + 1] << 8); zid[i] = id;
+        suma[id] += cls[i] + 1; cuenta[id]++;
+      }
+      // 3) Nivel de cada colonia = promedio de su calor; cada píxel mezcla su franja con el nivel de su colonia
+      const N = CFG.classes, nivel = new Float32Array(NZ);
+      for (let id = 1; id < NZ; id++) nivel[id] = cuenta[id] ? suma[id] / cuenta[id] : 0;
+      for (let i = 0; i < n; i++) {
+        const id = zid[i];
+        if (!id) { cls[i] = -1; continue; }
+        const zn = nivel[id];
+        const q2 = 0.55 * (cls[i] + 1) + 0.45 * zn;
+        if (q2 < 0.75) { cls[i] = -1; continue; }          // colonias con calor mínimo no se rellenan
+        cls[i] = Math.min(N - 1, Math.max(0, Math.round(q2) - 1));
+      }
+      // 4) Repintar con los colores de la paleta y contornos nítidos
+      const img = new Uint32Array(d.img), P = q.col.P, E = q.col.E, edges = CFG.edges;
+      for (let y = 0; y < DH; y++) {
+        const o = y * DW;
+        for (let xx = 0; xx < DW; xx++) {
+          const i = o + xx, kk = cls[i];
+          if (kk < 0) { img[i] = 0; continue; }
+          img[i] = (edges && ((xx > 0 && cls[i - 1] !== kk && cls[i - 1] >= 0) || (y > 0 && cls[i - DW] !== kk && cls[i - DW] >= 0))) ? E[kk] : P[kk];
+        }
+      }
     },
     // Todos los puntos se ven ligeramente; los fallecimientos en rojo
     _puntos(ctx, d, z) {
@@ -409,6 +474,7 @@
       COLS.municipios = j.mu.map(m => ({ n: m[0], polys: m[1].map(aLatLng) }));
       dibujarColonias();
       if (S.data) { calcularZonas(filtrar()); estiloColonias(); }
+      if (HD) HD.request();
     } catch (e) { console.warn('No se pudieron cargar las colonias:', e.message); }
   }
 
@@ -590,13 +656,13 @@
       const ll = e.latlng;
       if (!hoverRaf) hoverRaf = requestAnimationFrame(() => {
         hoverRaf = 0; if (!lastMouse) return;
-        if (S.capa !== 'lluvia' && CFG.modo === 'calor') HD.hover(lastMouse);
+        if (S.capa !== 'lluvia' && modoCalor()) HD.hover(lastMouse);
         if (COLS.zonas.length) hoverZona(ll, lastEvt);
       });
     });
     map.on('mouseout movestart zoomstart', () => { lastMouse = null; HD.clearHL(); limpiarHoverZona(); });
     map.on('click', e => {
-      const it = (S.capa !== 'lluvia' && CFG.modo === 'calor') ? HD.pointAt(e.containerPoint) : null;
+      const it = (S.capa !== 'lluvia' && modoCalor()) ? HD.pointAt(e.containerPoint) : null;
       if (it) { L.popup({ maxWidth: 300 }).setLatLng([it.lat, it.lng]).setContent(popup(it.ref)).openOn(map); return; }
       if (COLS.zonas.length) seleccionarZona(zonaEn(e.latlng.lat, e.latlng.lng));
     });
@@ -632,7 +698,7 @@
         .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
       const firma = S.capa + '|' + items.map(x => x.ref.id).join(',');
       HD.setData(items, firma);
-      HD.setVisible(CFG.modo === 'calor');
+      HD.setVisible(modoCalor());
     }
     calcularZonas(S.capa === 'vidas' ? lista.filter(i => i.fatal || i.grupos.includes('personas')) : lista);
     estiloColonias();
@@ -707,7 +773,7 @@
     el.querySelector('#ajCo').addEventListener('change', cambio(e => { CFG.colonias = e.target.checked; }, 'colonias'));
     el.querySelector('#ajModo').addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
-      CFG.modo = b.dataset.v; guardarCFG(); ajustesUI(); pintarMapa(filtrar());
+      CFG.modo = b.dataset.v; guardarCFG(); ajustesUI(); pintarMapa(filtrar()); HD.request();
     });
     el.querySelector('#ajReset').addEventListener('click', () => { Object.assign(CFG, CFG_DEF); guardarCFG(); ajustesUI(); pintarMapa(filtrar()); HD.request(); });
     ajustesUI();

@@ -203,7 +203,8 @@
     return { pal, P, E, HL };
   }
   // Radio del kernel en metros según el zoom: de lejos se ve la distribución general, de cerca el detalle
-  const bandwidth = z => Math.max(60, CFG.bw * Math.pow(2, (12 - z) * 0.55));
+  // En la vista por colonia el radio cambia poco con el zoom, así la figura se mantiene al acercarse.
+  const bandwidth = z => Math.max(60, CFG.bw * Math.pow(2, (12 - z) * (CFG.modo === 'calorcol' ? 0.2 : 0.5)));
   const modoCalor = () => CFG.modo !== 'colonias';
   const fmtD = v => (v >= 100 ? Math.round(v).toLocaleString('es-MX') : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 
@@ -219,9 +220,17 @@
       this._worker.onmessage = e => this._onResult(e.data);
       m.on('moveend', this.request, this);
       m.on('resize', () => { clearTimeout(this._rt); this._rt = setTimeout(() => this.request(), 120); });
-      m.on('zoomanim', this._anim, this);
-      m.on('zoomstart', () => { this._animating = true; this.clearHL(); }, this);
-      m.on('zoomend', () => { this._animating = false; }, this);
+      m.on('zoomanim', e => { this._cssAnim = true; this._anim(e); }, this);
+      // Zoom sin animación CSS (vuelo al punto crítico, "Ver municipio", pellizco o trackpad):
+      // la capa se reescala en cada cuadro y se recalcula seguido, así nunca se despega de las colonias.
+      m.on('zoom viewreset', () => {
+        this._sincronizar();
+        if (this._cssAnim) return;
+        const ahora = performance.now();
+        if (!this._ultVuelo || ahora - this._ultVuelo > 160) { this._ultVuelo = ahora; this.request(); }
+      }, this);
+      m.on('zoomstart', () => { this.clearHL(); }, this);
+      m.on('zoomend', () => { this._cssAnim = false; }, this);
       if (this._items.length) this._init();
       this.request();
     },
@@ -261,12 +270,12 @@
       this._worker.postMessage({
         type: 'job', id: this._seq, W, H, pad, scale: Math.pow(2, z), ox: o.x, oy: o.y,
         h: bandwidth(z), mpp, N: CFG.classes, floor: CFG.floor, P: col.P, E: col.E, edges: CFG.edges,
-        dpr, fastDpr: Math.min(0.5, dpr),
+        dpr,
       });
     },
     _onResult(d) {
       const q = this._req;
-      if (!q || d.id !== q.id || this._animating || this._map.getZoom() !== q.z) return;
+      if (!q || d.id !== q.id || this._cssAnim) return;
       const c = this._c, hc = this._hc, CW = q.W + 2 * q.pad, CH = q.H + 2 * q.pad;
       c.width = hc.width = d.DW; c.height = hc.height = d.DH;
       for (const el of [c, hc]) { el.style.width = CW + 'px'; el.style.height = CH + 'px'; }
@@ -275,8 +284,8 @@
       if (CFG.modo === 'calorcol' && COLS.zonas.length) this._recortarPorColonias(d, q);
       ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
       if (CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
-      L.DomUtil.setPosition(this._wrap, q.layerTL);
       this._shown = q; this._data = d;
+      this._sincronizar();
       this._hlImg = null; this._stamp = null; this._hlKey = null;
       this._wrap.classList.remove('hl');
       this.leyenda();
@@ -365,6 +374,11 @@
       };
       dibuja(false); dibuja(true);
     },
+    _sincronizar() {
+      if (!this._shown || !this._wrap) return;
+      const map = this._map, s = map.getZoomScale(map.getZoom(), this._shown.z);
+      L.DomUtil.setTransform(this._wrap, map.latLngToLayerPoint(this._shown.bounds.getNorthWest()), s);
+    },
     _anim(e) {
       if (!this._shown) return;
       const s = this._map.getZoomScale(e.zoom, this._shown.z);
@@ -396,7 +410,7 @@
     // Resalta solo la franja continua del color que está bajo el cursor
     hover(pt) {
       const d = this._data, q = this._shown;
-      if (!d || this._animating || !this._visible) return;
+      if (!d || this._cssAnim || !this._visible) return;
       const v = this.valueAt(pt);
       const x = Math.floor((pt.x + q.pad) * d.dpr), y = Math.floor((pt.y + q.pad) * d.dpr);
       if (x < 0 || y < 0 || x >= d.DW || y >= d.DH) { this.clearHL(); return; }

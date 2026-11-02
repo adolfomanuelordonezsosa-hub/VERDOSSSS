@@ -31,11 +31,9 @@ onmessage = e => {
 function run() {
   scheduled = false;
   const job = pending; pending = null; if (!job) return;
-  send(render(job, job.fastDpr, 'rápido'));      // 1) vista previa instantánea
-  setTimeout(() => {                              // 2) versión HD (si no llegó otro trabajo)
-    if (pending) return;
-    send(render(job, job.dpr, 'HD'));
-  }, 0);
+  // Solo la versión HD: mientras se calcula, la imagen anterior se sigue viendo
+  // escalada y alineada con el mapa, sin el "salto" de una vista previa borrosa.
+  send(render(job, job.dpr, 'HD'));
 }
 function send(o) { postMessage(o, [o.img, o.cls, o.g, o.vis]); }
 

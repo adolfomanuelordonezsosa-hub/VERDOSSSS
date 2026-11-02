@@ -530,3 +530,12 @@ body[data-base="claro"] .tt-hint { color: #8593a6; }
   .ajustes:not(.abierto) .aj-hd span, .ajustes:not(.abierto) .aj-hd .chev { display: none; }
   .ajustes.abierto { top: 128px; right: 10px; }
 }
+
+/* Lluvia por colonia (azul) y colonias sin reportes (verde) */
+.azul { color: #5aa9ff !important; }
+body[data-base="claro"] .azul { color: #1f62c4 !important; }
+.spark.lluv rect.on { fill: #4c9bff; }
+body[data-base="claro"] .spark.lluv rect.on { fill: #2662c4; }
+.legend .sw-verde { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #22a056; opacity: .75; vertical-align: -2px; margin-right: 6px; }
+
+.ficha { max-height: calc(100vh - 420px); }

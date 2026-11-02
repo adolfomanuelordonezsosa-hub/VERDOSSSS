@@ -77,7 +77,60 @@ function refMaxMuestra(h) {
   return Math.max(vals[Math.floor(vals.length * 0.97)] || 1, 1e-6) * 3 / (Math.PI * (h / 1000) ** 2);
 }
 
+// Modo lluvia: interpolación suavizada de milímetros (promedio ponderado por distancia),
+// no densidad. Cada punto aporta su valor y el resultado son mm, no eventos/km².
+function renderInterp(job, dpr, stage) {
+  const t0 = performance.now();
+  const { W, H, pad, scale, ox, oy, h, mpp, N, P, E, edges, rango } = job;
+  const CW = W + 2 * pad, CH = H + 2 * pad;
+  const DW = Math.round(CW * dpr), DH = Math.round(CH * dpr);
+  const r = h / mpp, cell = Math.max(2, Math.min(6, r / 10));
+  const gw = Math.ceil(CW / cell) + 3, gh = Math.ceil(CH / cell) + 3;
+  const num = new Float32Array(gw * gh), den = new Float32Array(gw * gh), rc = r / cell, rc2 = rc * rc;
+  for (let i = 0; i < NP; i++) {
+    const x = PX[2 * i] * scale - ox + pad, y = PX[2 * i + 1] * scale - oy + pad, v = WT[i];
+    const gx = x / cell + 1, gy = y / cell + 1;
+    if (gx < -rc || gy < -rc || gx > gw + rc || gy > gh + rc) continue;
+    const x0 = Math.max(0, Math.ceil(gx - rc)), x1 = Math.min(gw - 1, Math.floor(gx + rc));
+    const y0 = Math.max(0, Math.ceil(gy - rc)), y1 = Math.min(gh - 1, Math.floor(gy + rc));
+    for (let yy = y0; yy <= y1; yy++) {
+      const dy = (yy - gy) * (yy - gy), row = yy * gw;
+      for (let xx = x0; xx <= x1; xx++) {
+        const d2 = ((xx - gx) * (xx - gx) + dy) / rc2;
+        if (d2 < 1) { const q = (1 - d2) * (1 - d2) + 1e-4; num[row + xx] += q * v; den[row + xx] += q; }
+      }
+    }
+  }
+  const g = new Float32Array(gw * gh);
+  for (let i = 0; i < g.length; i++) g[i] = den[i] > 1e-6 ? num[i] / den[i] : -1;
+  const vmin = rango[0], vmax = Math.max(rango[1], vmin + 0.1);
+  const colI = new Int32Array(DW), colT = new Float32Array(DW);
+  for (let x = 0; x < DW; x++) { const f = ((x + .5) / dpr) / cell + 1; colI[x] = f | 0; colT[x] = f - colI[x]; }
+  const cls = new Int8Array(DW * DH);
+  for (let y = 0; y < DH; y++) {
+    const f = ((y + .5) / dpr) / cell + 1, j = f | 0, ty = f - j, r0 = j * gw, r1 = r0 + gw, o = y * DW;
+    for (let x = 0; x < DW; x++) {
+      const i = colI[x], tx = colT[x];
+      const a0 = g[r0 + i], a1 = g[r0 + i + 1], b0 = g[r1 + i], b1 = g[r1 + i + 1];
+      if (a0 < 0 || a1 < 0 || b0 < 0 || b1 < 0) { cls[o + x] = -1; continue; }
+      const a = a0 + (a1 - a0) * tx, b = b0 + (b1 - b0) * tx, v = a + (b - a) * ty;
+      cls[o + x] = Math.max(0, Math.min(N - 1, Math.floor((v - vmin) / (vmax - vmin) * N)));
+    }
+  }
+  const img = new Uint32Array(DW * DH);
+  for (let y = 0; y < DH; y++) {
+    const o = y * DW;
+    for (let x = 0; x < DW; x++) {
+      const i = o + x, k = cls[i]; if (k < 0) continue;
+      img[i] = (edges && ((x > 0 && cls[i - 1] !== k) || (y > 0 && cls[i - DW] !== k))) ? E[k] : P[k];
+    }
+  }
+  return { id: job.id, stage, dpr, DW, DH, gw, cell, norm: 1, vmin, vmax, interp: true,
+    ms: performance.now() - t0, img: img.buffer, cls: cls.buffer, g: g.buffer, vis: new Float32Array(0).buffer };
+}
+
 function render(job, dpr, stage) {
+  if (job.interp) return renderInterp(job, dpr, stage);
   const t0 = performance.now();
   const { W, H, pad, scale, ox, oy, h, mpp, N, floor, P, E, edges } = job;
   const CW = W + 2 * pad, CH = H + 2 * pad;

@@ -15,7 +15,8 @@
     grupo: null,         // filtro por grupo (clic en barra)
     modulo: 'ejecutivo',
     capa: 'incidentes',
-    ventana: 'prox24',
+    ventana: 'pasado24',
+    hist: null,
     base: 'oscuro',
     introLista: false,
     enfocado: false,
@@ -24,7 +25,7 @@
     primeraCarga: true,
   };
 
-  const VENTANAS = { pasado24: 'últimas 24 h', prox24: 'próximas 24 h', prox72: 'próximas 72 h' };
+  const VENTANAS = { pasado24: 'últimas 24 h', historico: 'promedio anual histórico' };
   const VISTAS = {
     'Todo BC': { c: [31.2, -115.8], z: 7 },
     'Tijuana': { c: [32.47, -116.95], z: 11 },
@@ -136,7 +137,7 @@
 
   // ------------------------------------------------------------ lluvia
   function puntosLluviaMunicipio() {
-    const pts = (S.data.lluvia.puntos || []).filter(p => p.tipo !== 'malla');
+    const pts = (S.data.lluvia.puntos || []).filter(p => p.tipo === 'municipio' || p.tipo === 'zona');
     if (S.municipio === 'Todo BC') return pts.filter(p => p.tipo === 'municipio');
     const zonas = pts.filter(p => p.municipio === S.municipio && p.tipo === 'zona');
     return zonas.length ? zonas : pts.filter(p => p.municipio === S.municipio);
@@ -159,7 +160,7 @@
   }
 
   // ============================================================ MAPA
-  let map, rainHeat = null, rainLabels, critLayer, baseLayers = [], HD = null;
+  let map, rainLabels, critLayer, baseLayers = [], HD = null, LL = null;
   const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
   const ATTR = 'Mapa: Esri, HERE, Garmin, &copy; OpenStreetMap · Colonias: SEPOMEX · Lluvia: Open-Meteo';
   const BASES = {
@@ -202,6 +203,19 @@
     }
     return { pal, P, E, HL };
   }
+  // Lluvia: entorno azul (de casi blanco a azul profundo)
+  const LLUVIA_PAL = ['#b5ddff', '#94cbff', '#72b6ff', '#539ff8', '#3b88ee', '#2a71dc', '#1f5ec4', '#184ca5', '#103a84', '#0a2a63'];
+  function coloresLluvia() {
+    const N = LLUVIA_PAL.length, pal = LLUVIA_PAL.map(hexRGB);
+    const P = new Uint32Array(N), E = new Uint32Array(N), HL = new Uint32Array(N);
+    for (let k = 0; k < N; k++) {
+      const a = Math.round(255 * (0.84 + 0.12 * k / (N - 1))), [r, g, b] = pal[k];
+      P[k] = pack(r, g, b, a);
+      E[k] = pack(Math.round(r * 0.72), Math.round(g * 0.78), Math.round(b * 0.85), Math.min(255, a + 50));
+      HL[k] = pack(Math.round(r + (255 - r) * 0.3), Math.round(g + (255 - g) * 0.3), Math.round(b + (255 - b) * 0.3), 255);
+    }
+    return { pal, P, E, HL };
+  }
   // Radio del kernel en metros según el zoom: de lejos se ve la distribución general, de cerca el detalle
   // En la vista por colonia el radio cambia poco con el zoom, así la figura se mantiene al acercarse.
   const bandwidth = z => Math.max(60, CFG.bw * Math.pow(2, (12 - z) * (CFG.modo === 'calorcol' ? 0.2 : 0.5)));
@@ -210,7 +224,9 @@
 
   // ------------------------------------------------------------ capa de calor HD por franjas
   const HeatLayer = L.Layer.extend({
-    initialize() { this._items = []; this._seq = 0; this._visible = true; this._firma = null; },
+    initialize(opt = {}) { this.opt = { interp: false, radio: 22000, ...opt }; this._items = []; this._seq = 0; this._visible = true; this._firma = null; this._rango = [0, 1]; },
+    setRango(r) { this._rango = r; },
+    activa() { return (S.capa === 'lluvia') === !!this.opt.interp; },
     onAdd(m) {
       this._map = m; this._animating = false;
       this._wrap = L.DomUtil.create('div', 'heat-wrap leaflet-zoom-animated', m.getPane('calor'));
@@ -261,16 +277,17 @@
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       const o = map.project(map.containerPointToLatLng([0, 0]), z);
       const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / Math.pow(2, z + 8);
-      const col = colores();
+      const interp = !!this.opt.interp, N = interp ? LLUVIA_PAL.length : CFG.classes;
+      const col = interp ? coloresLluvia() : colores();
       this._req = {
-        id: ++this._seq, z, pad, W, H, mpp, col, o,
+        id: ++this._seq, z, pad, W, H, mpp, col, o, N, interp,
         layerTL: map.containerPointToLayerPoint([-pad, -pad]),
         bounds: L.latLngBounds(map.containerPointToLatLng([-pad, H + pad]), map.containerPointToLatLng([W + pad, -pad])),
       };
       this._worker.postMessage({
         type: 'job', id: this._seq, W, H, pad, scale: Math.pow(2, z), ox: o.x, oy: o.y,
-        h: bandwidth(z), mpp, N: CFG.classes, floor: CFG.floor, P: col.P, E: col.E, edges: CFG.edges,
-        dpr,
+        h: interp ? this.opt.radio : bandwidth(z), mpp, N, floor: CFG.floor, P: col.P, E: col.E, edges: CFG.edges,
+        dpr, interp, rango: this._rango,
       });
     },
     _onResult(d) {
@@ -281,16 +298,16 @@
       for (const el of [c, hc]) { el.style.width = CW + 'px'; el.style.height = CH + 'px'; }
       const ctx = c.getContext('2d');
       d.cls = new Int8Array(d.cls); d.g = new Float32Array(d.g); d.vis = new Float32Array(d.vis);
-      if (CFG.modo === 'calorcol' && COLS.zonas.length) this._recortarPorColonias(d, q);
+      if ((q.interp || CFG.modo === 'calorcol') && COLS.zonas.length) this._recortarPorColonias(d, q);
       ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
-      if (CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
+      if (!q.interp && CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
       this._shown = q; this._data = d;
       this._sincronizar();
       this._hlImg = null; this._stamp = null; this._hlKey = null;
       this._wrap.classList.remove('hl');
       this.leyenda();
       const st = $('#ajStats');
-      if (st) st.innerHTML = `${fmt(this._items.length)} eventos con ubicación · ${fmt(d.vis.length / 3)} en pantalla<br>Render ${d.stage} ${d.DW}×${d.DH} px · ${d.ms.toFixed(0)} ms · radio ${Math.round(bandwidth(q.z))} m`;
+      if (st && !q.interp) st.innerHTML = `${fmt(this._items.length)} eventos con ubicación · ${fmt(d.vis.length / 3)} en pantalla<br>Render ${d.stage} ${d.DW}×${d.DH} px · ${d.ms.toFixed(0)} ms · radio ${Math.round(bandwidth(q.z))} m`;
       if (lastMouse) this.hover(lastMouse);
     },
     // Calor por colonia: el calor se recorta a los polígonos de colonias y cada colonia queda
@@ -335,8 +352,17 @@
         suma[id] += cls[i] + 1; cuenta[id]++;
       }
       // 3) Nivel de cada colonia = promedio de su calor; cada píxel mezcla su franja con el nivel de su colonia
-      const N = CFG.classes, nivel = new Float32Array(NZ);
+      const N = q.N, nivel = new Float32Array(NZ);
       for (let id = 1; id < NZ; id++) nivel[id] = cuenta[id] ? suma[id] / cuenta[id] : 0;
+      if (q.interp) {
+        // Lluvia: cada colonia toma el valor de su propia zona; la interpolación solo suaviza por dentro
+        const zc = this.zonaClase;
+        for (let i = 0; i < n; i++) {
+          const id = zid[i]; if (!id) { cls[i] = -1; continue; }
+          const c0 = zc ? zc[id - 1] : -1, ci = cls[i];
+          cls[i] = c0 < 0 ? ci : ci < 0 ? c0 : Math.round(0.4 * ci + 0.6 * c0);
+        }
+      } else
       for (let i = 0; i < n; i++) {
         const id = zid[i];
         if (!id) { cls[i] = -1; continue; }
@@ -347,11 +373,12 @@
       }
       // 4) Repintar con los colores de la paleta y contornos nítidos
       const img = new Uint32Array(d.img), P = q.col.P, E = q.col.E, edges = CFG.edges;
+      const VERDE = oscuro() ? pack(34, 150, 86, 125) : pack(46, 170, 96, 105);
       for (let y = 0; y < DH; y++) {
         const o = y * DW;
         for (let xx = 0; xx < DW; xx++) {
           const i = o + xx, kk = cls[i];
-          if (kk < 0) { img[i] = 0; continue; }
+          if (kk < 0) { img[i] = (!q.interp && zid[i]) ? VERDE : 0; continue; }   // colonia sin reportes = verde
           img[i] = (edges && ((xx > 0 && cls[i - 1] !== kk && cls[i - 1] >= 0) || (y > 0 && cls[i - DW] !== kk && cls[i - DW] >= 0))) ? E[kk] : P[kk];
         }
       }
@@ -390,7 +417,7 @@
       const f = (pt.x + q.pad) / d.cell + 1, j = (pt.y + q.pad) / d.cell + 1, i0 = f | 0, j0 = j | 0, tx = f - i0, ty = j - j0;
       const g = d.g, w = d.gw, a = j0 * w + i0;
       if (a < 0 || a + w + 1 >= g.length) return 0;
-      return ((g[a] * (1 - tx) + g[a + 1] * tx) * (1 - ty) + (g[a + w] * (1 - tx) + g[a + w + 1] * tx) * ty) * d.norm;
+      return Math.max(0, ((g[a] * (1 - tx) + g[a + 1] * tx) * (1 - ty) + (g[a + w] * (1 - tx) + g[a + w + 1] * tx) * ty) * d.norm);
     },
     pointAt(pt, maxPx = 9) {
       const d = this._data, q = this._shown; if (!d || !this._visible || !CFG.dots) return null;
@@ -457,16 +484,17 @@
       const el = $('#probe'); if (!info) { el.hidden = true; return; }
       const c = `rgb(${info.color})`;
       el.hidden = false;
-      el.innerHTML = `<b>${fmtD(v)}</b> eventos/km²<br>` +
-        `<span class="chipc" style="background:${c};color:${c}"></span>Franja nivel ${info.k + 1} de ${CFG.classes}<br>` +
+      const q = this._shown;
+      el.innerHTML = (q && q.interp ? `<b>${v.toFixed(1)}</b> mm${S.ventana === 'historico' ? ' al año (promedio)' : ' en 24 h'}<br>` : `<b>${fmtD(v)}</b> eventos/km²<br>`) +
+        `<span class="chipc" style="background:${c};color:${c}"></span>Franja nivel ${info.k + 1} de ${q ? q.N : CFG.classes}<br>` +
         `<span class="mut">Área ${info.areaKm2 < 1 ? info.areaKm2.toFixed(2) : info.areaKm2.toFixed(1)} km² · ${fmt(info.ev)} evento${info.ev === 1 ? '' : 's'} en la franja</span>`;
     },
     leyenda() {
       const bar = $('#lgBar'), d = this._data, q = this._shown;
-      if (!bar || !d || !q) return;
+      if (!bar || !d || !q || !this.activa()) return;
       bar.innerHTML = q.col.pal.map(c => `<span style="background:rgb(${c})"></span>`).join('');
-      $('#lgMin').textContent = fmtD(d.vmin);
-      $('#lgMax').textContent = fmtD(d.vmax) + '+';
+      $('#lgMin').textContent = q.interp ? `${Math.round(d.vmin)} mm` : fmtD(d.vmin);
+      $('#lgMax').textContent = q.interp ? `${Math.round(d.vmax)}+ mm` : fmtD(d.vmax) + '+';
     },
   });
 
@@ -489,6 +517,7 @@
       dibujarColonias();
       if (S.data) { calcularZonas(filtrar()); estiloColonias(); }
       if (HD) HD.request();
+      if (S.capa === 'lluvia' && S.hist) pintarLluvia();
     } catch (e) { console.warn('No se pudieron cargar las colonias:', e.message); }
   }
 
@@ -565,8 +594,8 @@
       const s = COLS.stats.get(z.i), k = claseColonia(s ? s.n : 0);
       z.layer.setStyle({
         color: linea, weight: modoCol ? 0.8 : 0.6,
-        fill: true, fillColor: k >= 0 ? `rgb(${pal[k]})` : (os ? '#ffffff' : '#142033'),
-        fillOpacity: modoCol ? (k >= 0 ? 0.42 + 0.4 * k / 6 : 0.03) : 0,
+        fill: true, fillColor: k >= 0 ? `rgb(${pal[k]})` : '#22a056',
+        fillOpacity: modoCol ? (k >= 0 ? 0.42 + 0.4 * k / 6 : 0.3) : 0,
       });
     });
     COLS.capaMun.eachLayer(l => l.setStyle({ color: os ? 'rgba(255,255,255,.75)' : 'rgba(20,32,51,.7)' }));
@@ -591,6 +620,7 @@
     return n ? esc(z.nm.slice(0, max).join(', ')) + (n > max ? ` <span class="mut">y ${n - max} más</span>` : '') : '<span class="mut">Zona sin nombre en el catálogo</span>';
   }
   function tooltipZona(z) {
+    if (S.capa === 'lluvia') return tooltipLluvia(z);
     const s = COLS.stats.get(z.i);
     let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
     if (!s) return h + `<div class="tt-l">Sin reportes con los filtros actuales</div>`;
@@ -602,6 +632,7 @@
     return h + miniHistorico(s, 200) + `<div class="tt-hint">Clic para ver la ficha</div>`;
   }
   function fichaZona(z) {
+    if (S.capa === 'lluvia') return fichaLluvia(z);
     const s = COLS.stats.get(z.i);
     let h = `<button class="fx" id="fichaCerrar" aria-label="Cerrar">×</button>
       <div class="f-k">Colonia · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>
@@ -663,6 +694,7 @@
     rainLabels = L.layerGroup().addTo(map);
     critLayer = L.layerGroup().addTo(map);
     HD = new HeatLayer().addTo(map);
+    LL = new HeatLayer({ interp: true, radio: 26000 }).addTo(map); LL.setVisible(false);
     const v = VISTAS[S.municipio]; map.setView(v.c, v.z);
 
     map.on('mousemove', e => {
@@ -670,44 +702,112 @@
       const ll = e.latlng;
       if (!hoverRaf) hoverRaf = requestAnimationFrame(() => {
         hoverRaf = 0; if (!lastMouse) return;
-        if (S.capa !== 'lluvia' && modoCalor()) HD.hover(lastMouse);
+        if (S.capa === 'lluvia') LL.hover(lastMouse); else if (modoCalor()) HD.hover(lastMouse);
         if (COLS.zonas.length) hoverZona(ll, lastEvt);
       });
     });
-    map.on('mouseout movestart zoomstart', () => { lastMouse = null; HD.clearHL(); limpiarHoverZona(); });
+    map.on('mouseout movestart zoomstart', () => { lastMouse = null; HD.clearHL(); LL.clearHL(); limpiarHoverZona(); });
     map.on('click', e => {
       const it = (S.capa !== 'lluvia' && modoCalor()) ? HD.pointAt(e.containerPoint) : null;
       if (it) { L.popup({ maxWidth: 300 }).setLatLng([it.lat, it.lng]).setContent(popup(it.ref)).openOn(map); return; }
       if (COLS.zonas.length) seleccionarZona(zonaEn(e.latlng.lat, e.latlng.lng));
     });
     cargarColonias();
+    cargarHistorico();
   }
 
-  function pintarLluvia() {
-    if (rainHeat) { map.removeLayer(rainHeat); rainHeat = null; }
-    rainLabels.clearLayers();
-    if (S.capa !== 'lluvia') return;
-    const U = S.data.umbrales, lp = S.data.lluvia.puntos || [];
-    const tope = Math.max(U.alerta, ...lp.map(p => p[S.ventana] || 0));
-    const pts = lp.filter(p => (p[S.ventana] || 0) > 0).map(p => [p.lat, p.lng, (p[S.ventana] || 0) / tope]);
-    const z = map.getZoom();
-    if (pts.length) {
-      rainHeat = L.heatLayer(pts, { pane: 'calor', radius: z >= 10 ? 80 : 50, blur: z >= 10 ? 70 : 42, minOpacity: 0.15, maxZoom: 9, gradient: GRAD_LLUVIA, max: 1 }).addTo(map);
-      if (rainHeat._canvas) rainHeat._canvas.style.opacity = '0.6';
-    }
-    lp.filter(p => p.tipo !== 'malla').forEach(p => {
-      if (S.municipio !== 'Todo BC' && p.municipio !== S.municipio && p.tipo === 'zona') return;
-      if (S.municipio !== 'Todo BC' && p.municipio === S.municipio && p.tipo === 'municipio' && lp.some(q => q.tipo === 'zona' && q.municipio === S.municipio)) return;
-      const html = `<span class="rain-label">${fmt(p[S.ventana])} mm${p.tipo === 'municipio' ? ` <small>${esc(p.nombre)}</small>` : ''}</span>`;
-      L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html, iconSize: null }), interactive: false, keyboard: false }).addTo(rainLabels);
-    });
+  // ------------------------------------------------------------ lluvia por colonias (entorno azul)
+  async function cargarHistorico() {
+    try {
+      const r = await fetch('/api/lluvia-historica', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      S.hist = r.ok ? await r.json() : null;
+      if (S.capa === 'lluvia') { pintarLluvia(); pintarLeyenda(); }
+    } catch (e) { console.warn('Histórico de lluvia no disponible:', e.message); }
+    clearTimeout(cargarHistorico.t);
+    cargarHistorico.t = setTimeout(cargarHistorico, (S.hist && S.hist.estado === 'listo' ? 30 : 3) * 60000);
   }
+  // Estadísticas de lluvia de una celda (grupo de colonias)
+  function statsLluvia(ci) {
+    const h = S.hist; if (!h || ci == null || !h.celdas[ci]) return null;
+    const c = h.celdas[ci], anios = new Map(), porMes = Array.from({ length: 12 }, () => []);
+    h.meses.forEach((m, i) => {
+      const v = c.m[i]; if (v == null) return;
+      const a = +m.slice(0, 4), mm = +m.slice(5, 7) - 1;
+      const o = anios.get(a) || { total: 0, meses: 0 }; o.total += v; o.meses++; anios.set(a, o);
+      porMes[mm].push(v);
+    });
+    const completos = [...anios.entries()].filter(([, o]) => o.meses === 12);
+    const promedio = completos.length ? completos.reduce((t, [, o]) => t + o.total, 0) / completos.length
+      : (() => { const n = [...anios.values()].reduce((t, o) => t + o.meses, 0); const tot = [...anios.values()].reduce((t, o) => t + o.total, 0); return n ? tot / n * 12 : null; })();
+    let maxMes = null; h.meses.forEach((m, i) => { const v = c.m[i]; if (v != null && (!maxMes || v > maxMes.v)) maxMes = { m, v }; });
+    const ult12 = h.meses.slice(-12).map((m, k) => [m, c.m[h.meses.length - 12 + k]]);
+    return { h24: c.h24, promedio, anios, porMes: porMes.map(a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null)), maxMes, ult12, tiene: c.tiene };
+  }
+  function valorLluvia(ci) {
+    const st = statsLluvia(ci); if (!st) return null;
+    return S.ventana === 'historico' ? st.promedio : st.h24;
+  }
+  function pintarLluvia() {
+    rainLabels.clearLayers();
+    if (S.capa !== 'lluvia') { LL.setVisible(false); return; }
+    HD.setVisible(false);
+    const h = S.hist;
+    if (!h) { LL.setData([], 'vacio'); LL.setVisible(true); return; }
+    const items = h.celdas.map((c, i) => ({ lat: c.lat, lng: c.lng, w: valorLluvia(i), ref: { celda: i } })).filter(x => x.w != null);
+    const vals = items.map(x => x.w), max = vals.length ? Math.max(...vals) : 0;
+    // 24 h: escala de 0 al umbral de alerta (o más si llovió más); histórico: del mínimo al máximo de BC
+    const rango = S.ventana === 'historico'
+      ? [Math.floor(Math.min(...vals, 1e9) / 10) * 10 || 0, Math.ceil(Math.max(max, 50) / 10) * 10]
+      : [0, Math.max(S.data.umbrales.alerta, Math.ceil(max))];
+    LL.setRango(rango);
+    if (COLS.zonas.length && h.zonaCelda) {
+      const N = LLUVIA_PAL.length, zc = new Int8Array(COLS.zonas.length).fill(-1);
+      COLS.zonas.forEach(z => { const v = valorLluvia(h.zonaCelda[z.i]); if (v != null) zc[z.i] = Math.max(0, Math.min(N - 1, Math.floor((v - rango[0]) / (rango[1] - rango[0]) * N))); });
+      LL.zonaClase = zc;
+    }
+    const firma = S.ventana + '|' + vals.map(v => v.toFixed(1)).join(',') + '|' + rango.join('-');
+    if (!LL.setData(items, firma)) LL.request();
+    LL.setVisible(true);
+  }
+  function celdaDeZona(zi) { return S.hist && S.hist.zonaCelda ? S.hist.zonaCelda[zi] : null; }
+  function barrasMm(pares, ancho, alto = 30) {
+    const vals = pares.map(p => p[1] || 0), max = Math.max(1, ...vals), bw = ancho / pares.length;
+    let svg = `<svg class="spark lluv" viewBox="0 0 ${ancho} ${alto + 11}" width="${ancho}" height="${alto + 11}" aria-hidden="true">`;
+    pares.forEach(([, v], k) => { const hh = v ? Math.max(2, v / max * alto) : 1; svg += `<rect x="${k * bw + 1.2}" y="${alto - hh}" width="${Math.max(1, bw - 2.4)}" height="${hh}" rx="1.5" class="${v ? 'on' : ''}"><title>${v == null ? 's/d' : v.toFixed(1) + ' mm'}</title></rect>`; });
+    svg += `<text x="0" y="${alto + 10}">${esc(pares[0][0])}</text><text x="${ancho}" y="${alto + 10}" text-anchor="end">${esc(pares[pares.length - 1][0])}</text></svg>`;
+    return svg;
+  }
+  function tooltipLluvia(z) {
+    const st = statsLluvia(celdaDeZona(z.i));
+    let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
+    if (!st) return h + `<div class="tt-l">${S.hist ? 'Sin datos de lluvia para esta zona' : 'Cargando datos de lluvia…'}</div>`;
+    h += `<div class="tt-l"><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)} mm</b> en las últimas 24 h</div>`;
+    if (st.promedio != null) h += `<div class="mut">Promedio anual: <b>${Math.round(st.promedio)} mm</b>${st.maxMes ? ` · mes más lluvioso: ${fechaMes(st.maxMes.m)} (${Math.round(st.maxMes.v)} mm)` : ''}</div>`;
+    if (st.ult12.some(p => p[1] != null)) h += barrasMm(st.ult12.map(([m, v]) => [mesCorto(m), v]), 200);
+    return h + `<div class="tt-hint">Clic para ver el histórico de lluvia</div>`;
+  }
+  function fichaLluvia(z) {
+    const st = statsLluvia(celdaDeZona(z.i));
+    let h = `<button class="fx" id="fichaCerrar" aria-label="Cerrar">×</button>
+      <div class="f-k azul">Lluvia · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div><div class="f-t">${nombresZona(z, 8)}</div>`;
+    if (!st) return h + `<div class="f-l">${S.hist ? 'Sin datos de lluvia para esta zona.' : 'Cargando datos de lluvia…'}</div><div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+    const anioAct = new Date().getFullYear(), act = st.anios.get(anioAct);
+    h += `<div class="f-kpis"><div><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)}</b>mm últimas 24 h</div><div><b>${act ? Math.round(act.total) : '–'}</b>mm en ${anioAct}</div><div><b>${st.promedio != null ? Math.round(st.promedio) : '–'}</b>mm promedio/año</div></div>`;
+    h += `<div class="f-s">Lluvia de los últimos 12 meses (mm)</div>${barrasMm(st.ult12.map(([m, v]) => [mesCorto(m), v]), 250, 34)}`;
+    const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    h += `<div class="f-s">Promedio por mes (mm)</div>${barrasMm(st.porMes.map((v, k) => [meses[k], v]), 250, 34)}`;
+    h += `<div class="f-s">Total por año</div>` + [...st.anios.entries()].sort((a, b) => b[0] - a[0]).map(([a, o]) => `<div class="f-r"><span>${a}${o.meses < 12 ? ` <span class="mut">(${o.meses} meses)</span>` : ''}</span><b>${Math.round(o.total)} mm</b></div>`).join('');
+    if (st.maxMes) h += `<div class="f-r"><span>Mes más lluvioso</span><b>${fechaMes(st.maxMes.m)} · ${Math.round(st.maxMes.v)} mm</b></div>`;
+    h += `<div class="note sm">Fuente: ${esc(S.hist.fuente)}. Valor por zona de ~${Math.round(S.hist.resolucionGrados * 111)} km; colonias vecinas pueden compartir dato.</div>`;
+    return h + `<div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+  }
+  const mesCorto = m => ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][+m.slice(5, 7) - 1] + ' ' + m.slice(2, 4);
+  const fechaMes = m => ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][+m.slice(5, 7) - 1] + ' ' + m.slice(0, 4);
 
   function pintarMapa(lista) {
     pintarLluvia();
-    if (S.capa === 'lluvia') {
-      HD.setVisible(false);
-    } else {
+    if (S.capa !== 'lluvia') {
       const items = lista.filter(i => i.lat != null && (S.capa !== 'vidas' || i.fatal || i.grupos.includes('personas')))
         .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
       const firma = S.capa + '|' + items.map(x => x.ref.id).join(',');
@@ -725,22 +825,27 @@
   function pintarLeyenda() {
     const el = $('#legend');
     if (S.capa === 'lluvia') {
-      const stops = Object.entries(GRAD_LLUVIA).sort((x, y) => x[0] - y[0]).map(([k, c]) => `${c} ${Math.round(k * 100)}%`).join(',');
-      const U = S.data.umbrales;
-      el.innerHTML = `<h4>Lluvia acumulada · ${VENTANAS[S.ventana]}</h4><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>0 mm</span><span>≥ ${U.alerta} mm</span></div>` +
-        (S.data.lluvia.error && !(S.data.lluvia.puntos || []).length ? `<div class="row">Servicio meteorológico no disponible</div>` : '');
+      const h = S.hist;
+      el.innerHTML = `<h4>${S.ventana === 'historico' ? 'Lluvia promedio anual por colonia' : 'Lluvia de las últimas 24 h por colonia'}</h4>
+        <div class="lbar" id="lgBar"></div>
+        <div class="ends"><span id="lgMin">–</span><span>Menos → Más lluvia</span><span id="lgMax">–</span></div>` +
+        (!h ? `<div class="row">Cargando datos de lluvia…</div>` :
+          h.estado !== 'listo' && S.ventana === 'historico' ? `<div class="row">Descargando histórico: ${h.listas} de ${h.total} zonas</div>` :
+          `<div class="row">${S.ventana === 'historico' ? `Desde ${h.desde.slice(0, 4)} · ` : ''}Fuente: Open-Meteo</div>`);
+      LL.leyenda();
       return;
     }
     if (CFG.modo === 'colonias') {
       const pal = rampa(PALETAS[CFG.palette] || PALETAS.clasico, 7);
       el.innerHTML = `<h4>Reportes por colonia${S.capa === 'vidas' ? ' (personas en riesgo)' : ''}</h4><div class="lbar">${pal.map(c => `<span style="background:rgb(${c})"></span>`).join('')}</div>
-        <div class="ends"><span>1</span><span>${COLS.conReportes} colonias con reportes</span><span>${COLS.maxN || '–'}</span></div>`;
+        <div class="ends"><span>1</span><span>${COLS.conReportes} colonias con reportes</span><span>${COLS.maxN || '–'}</span></div>
+        <div class="row"><span class="sw-verde"></span>Sin reportes</div>`;
       return;
     }
     el.innerHTML = `<h4>${S.capa === 'vidas' ? 'Eventos con personas en riesgo por km²' : 'Eventos por km²'}</h4>
       <div class="lbar" id="lgBar"></div>
       <div class="ends"><span id="lgMin">–</span><span>Baja → Alta densidad</span><span id="lgMax">–</span></div>` +
-      (CFG.dots ? `<div class="row"><span class="sw" style="background:${oscuro() ? '#fff' : '#142033'}"></span>Reporte <span class="sw" style="background:#ff3b3b;margin-left:8px"></span>Con fallecimiento</div>` : '');
+      `<div class="row">${CFG.modo === 'calorcol' ? '<span class="sw-verde"></span>Sin reportes ' : ''}${CFG.dots ? `<span class="sw" style="background:${oscuro() ? '#fff' : '#142033'};margin-left:${CFG.modo === 'calorcol' ? 8 : 0}px"></span>Reporte <span class="sw" style="background:#ff3b3b;margin-left:8px"></span>Fallecimiento` : ''}</div>`;
     HD.leyenda();
   }
 
@@ -1121,8 +1226,8 @@
       if (after) after(); render({ mantenerScroll: true });
     });
     seg('#fFuente', 'fuente');
-    seg('#capa', 'capa', () => { $('#ventana').hidden = S.capa !== 'lluvia'; $('#btnPuntos').hidden = S.capa === 'lluvia'; HD.clearHL(); });
-    seg('#ventana', 'ventana');
+    seg('#capa', 'capa', () => { $('#ventana').hidden = S.capa !== 'lluvia'; $('#btnPuntos').hidden = S.capa === 'lluvia'; HD.clearHL(); LL.clearHL(); limpiarHoverZona(); if (COLS.selIdx >= 0) seleccionarZona(COLS.selIdx); });
+    seg('#ventana', 'ventana', () => { limpiarHoverZona(); if (COLS.selIdx >= 0) seleccionarZona(COLS.selIdx); });
     $('#bases').addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       S.base = b.dataset.v; $('#bases').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));

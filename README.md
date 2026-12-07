@@ -48,7 +48,7 @@ Comprobación rápida: `https://TU-DOMINIO/api/salud` debe mostrar `"ok": true` 
 |---|---|---|
 | `SHEET_IDS` | IDs de las dos hojas, separados por coma | las dos hojas actuales |
 | `SHEET_GID` | gid de la pestaña "Reporte de Incidencias" | `0` |
-| `REFRESH_SECONDS` | cada cuánto relee las hojas | `120` |
+| `REFRESH_SECONDS` | cada cuánto relee las hojas (15 a 60 s) | `30` |
 | `LLUVIA_REFRESH_MIN` | cada cuánto consulta el pronóstico | `30` |
 | `UMBRAL_VIGILANCIA_MM` | mm en 24 h para "Vigilancia" | `10` |
 | `UMBRAL_ALERTA_MM` | mm en 24 h para "Alerta" | `25` |

@@ -50,7 +50,8 @@ const PLUVIO_GID_ESTACIONES = process.env.PLUVIO_GID_ESTACIONES || '1';
 const PLUVIO_HORA_DEFECTO = process.env.PLUVIO_HORA_DEFECTO || '08:00';   // si la lectura no trae hora
 const LOCAL_CSV_DIR_ACTUAL = process.env.LOCAL_CSV_DIR_ACTUAL || '';      // solo para pruebas locales
 const LOCAL_PLUVIO_DIR = process.env.LOCAL_PLUVIO_DIR || '';              // solo para pruebas locales
-const REFRESH_SECONDS = Number(process.env.REFRESH_SECONDS || 120);
+// Cada cuánto se releen las hojas de Google (máx. 60 s para que los cambios se vean en menos de 1 minuto)
+const REFRESH_SECONDS = Math.max(15, Math.min(60, Number(process.env.REFRESH_SECONDS || 30)));
 const LLUVIA_REFRESH_MIN = Number(process.env.LLUVIA_REFRESH_MIN || 60);
 const DATE_ORDER = (process.env.DATE_ORDER || 'DMY').toUpperCase();
 const LOCAL_CSV_DIR = process.env.LOCAL_CSV_DIR || ''; // solo para pruebas locales
@@ -426,12 +427,13 @@ function normalizarPluvio(filasLect, filasEst) {
   for (const l of lecturas) {
     const k = C.normalizar(l.estacion);
     const e = porEst.get(k) || { id: l.estacion, nombre: (cat.get(k) || {}).nombre || '', municipio: l.municipio, colonia: l.colonia,
-      lat: null, lng: null, h24: 0, h72: 0, d7: 0, total: 0, n: 0, ultima: null, dias: {} };
+      lat: null, lng: null, h24: null, h72: null, d7: null, total: null, n: 0, ultima: null, dias: {} };
     const t = Date.parse(l.ts), dh = (ahora - t) / 3600000;
-    if (dh >= 0 && dh <= 24) e.h24 += l.mm;
-    if (dh >= 0 && dh <= 72) e.h72 += l.mm;
-    if (dh >= 0 && dh <= 24 * 7) e.d7 += l.mm;
-    e.total += l.mm; e.n++;
+    const suma = (k2) => { e[k2] = (e[k2] || 0) + l.mm; };
+    if (dh >= -1 && dh <= 24) suma('h24');            // -1 h de tolerancia por relojes desfasados
+    if (dh >= -1 && dh <= 72) suma('h72');
+    if (dh >= -1 && dh <= 24 * 7) suma('d7');
+    suma('total'); e.n++;
     if (l.lat != null) { e.lat = l.lat; e.lng = l.lng; }
     if (l.colonia) e.colonia = l.colonia;
     if (l.municipio && l.municipio !== 'Sin municipio') e.municipio = l.municipio;
@@ -440,8 +442,7 @@ function normalizarPluvio(filasLect, filasEst) {
     if (dia <= hoyISO) e.dias[dia] = r1((e.dias[dia] || 0) + l.mm);
     porEst.set(k, e);
   }
-  // Pluviómetros dados de alta que aún no tienen lecturas: se muestran sin dato
-  for (const [k, est] of cat) if (!porEst.has(k)) porEst.set(k, { ...est, h24: null, h72: null, d7: null, total: null, n: 0, ultima: null, dias: {} });
+  // Solo se muestran pluviómetros con lecturas: si se borran sus filas de la hoja, desaparecen del mapa
   const estaciones = [...porEst.values()].map(e => ({ ...e, h24: e.h24 == null ? null : r1(e.h24), h72: e.h72 == null ? null : r1(e.h72),
     d7: e.d7 == null ? null : r1(e.d7), total: e.total == null ? null : r1(e.total),
     horasDesdeUltima: e.ultima ? Math.round((ahora - Date.parse(e.ultima.ts)) / 360000) / 10 : null }));
@@ -662,9 +663,14 @@ const GZ_CACHE = new Map();
 const TIPOS_MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon' };
 
-function enviarJSON(res, obj) {
+function enviarJSON(res, obj, req) {
   const body = JSON.stringify(obj);
-  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  const cab = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding' };
+  if (req && body.length > 2048 && /gzip/.test(req.headers['accept-encoding'] || '')) {
+    res.writeHead(200, { ...cab, 'Content-Encoding': 'gzip' });
+    return res.end(zlib.gzipSync(body, { level: 5 }));
+  }
+  res.writeHead(200, cab);
   res.end(body);
 }
 
@@ -699,8 +705,8 @@ async function datosAPI() {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
-    if (url.pathname === '/api/datos') return enviarJSON(res, await datosAPI());
-    if (url.pathname === '/api/lluvia-historica') return enviarJSON(res, historicoAPI());
+    if (url.pathname === '/api/datos') return enviarJSON(res, await datosAPI(), req);
+    if (url.pathname === '/api/lluvia-historica') return enviarJSON(res, historicoAPI(), req);
     if (url.pathname === '/api/salud') return enviarJSON(res, { ok: true, incidentes: cache.incidentes.length, fuentes: cache.fuentes,
       actual: { incidentes: CACHES.actual.incidentes.length, fuentes: CACHES.actual.fuentes },
       pluviometros: { lecturas: pluvio.lecturas.length, estaciones: pluvio.estaciones.length, error: pluvio.error },

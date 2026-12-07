@@ -829,3 +829,31 @@ body[data-base="claro"] .seg-map button.on .mini-sw.actual { color: #8ef0a8; bac
 .t .go-sm { border: 0; background: #eef3fb; color: #1f5ec4; border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .modo-aviso { margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; background: #fff4e8; color: #8a4b0c; border: 1px solid #ffd9b0; }
 .modo-aviso.vivo { background: #ecfbf0; color: #17652f; border-color: #bfeccb; }
+
+/* =====================================================================
+   ANIMACIONES DE DATOS EN VIVO (modo Actual)
+   ===================================================================== */
+/* Zona de calor que cambia: lo anterior se desvanece y lo nuevo aparece con un destello */
+.heat-wrap canvas.heat-ghost { transition: opacity 1.1s ease, filter 1.1s ease; opacity: 1; }
+.heat-wrap canvas.heat-ghost.fuera { opacity: 0; filter: blur(6px); }
+.heat-canvas.aparece { animation: calorAparece 1.2s ease-out; }
+@keyframes calorAparece {
+  0% { opacity: 0; filter: blur(10px) brightness(1.8); }
+  60% { opacity: 1; filter: blur(0) brightness(1.25); }
+  100% { opacity: 1; filter: none; }
+}
+/* Pluviómetro nuevo o con lectura cambiada: ondas que marcan la zona */
+.pluv .onda { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%;
+  border: 2.5px solid #4cc3ff; box-shadow: 0 0 12px rgba(76,195,255,.7); opacity: 0; pointer-events: none; }
+.pluv.nuevo .onda { animation: pluvOnda 1.8s ease-out 3; }
+.pluv.nuevo .onda.o2 { animation-delay: .6s; }
+@keyframes pluvOnda { 0% { transform: scale(1); opacity: .95; } 100% { transform: scale(9); opacity: 0; } }
+.pluv.nuevo .plbl { animation: pluvEtiqueta .7s cubic-bezier(.3,1.5,.5,1); background: rgba(31,94,196,.96); }
+@keyframes pluvEtiqueta { 0% { transform: scale(.3); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+/* Pluviómetro quitado o movido: se desvanece en su lugar anterior */
+.pluv.sale { animation: pluvSale 1.2s ease-in forwards; }
+@keyframes pluvSale { 0% { opacity: 1; transform: scale(1); filter: none; } 100% { opacity: 0; transform: scale(.4); filter: blur(3px) grayscale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .pluv.nuevo .onda, .pluv.nuevo .plbl, .pluv.sale, .heat-canvas.aparece { animation: none; }
+  .heat-wrap canvas.heat-ghost { transition: none; }
+}

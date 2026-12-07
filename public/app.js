@@ -197,7 +197,7 @@
   }
 
   // ============================================================ MAPA
-  let map, rainLabels, critLayer, baseLayers = [], HD = null, LL = null;
+  let map, rainLabels, fantasmas, critLayer, baseLayers = [], HD = null, LL = null;
   const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
   const ATTR = 'Mapa: Esri, HERE, Garmin, &copy; OpenStreetMap · Colonias: SEPOMEX · Lluvia: Open-Meteo';
   const BASES = {
@@ -287,11 +287,24 @@
       if (this._items.length) this._init();
       this.request();
     },
-    setData(items, firma) {
+    setData(items, firma, animar = false) {
       if (firma === this._firma) return false;
+      if (animar && this._data && this._wrap && this._visible) this._fantasma();
+      this._animarProx = !!animar;
       this._firma = firma; this._items = items;
       if (this._map) { this._init(); this.request(); }
       return true;
+    },
+    // Copia de la imagen anterior que se desvanece (zona quitada o movida)
+    _fantasma() {
+      const c = this._c; if (!c.width || !c.height) return;
+      const g = document.createElement('canvas');
+      g.width = c.width; g.height = c.height; g.style.width = c.style.width; g.style.height = c.style.height;
+      g.className = 'heat-ghost';
+      g.getContext('2d').drawImage(c, 0, 0);
+      this._wrap.insertBefore(g, this._hc);
+      requestAnimationFrame(() => requestAnimationFrame(() => g.classList.add('fuera')));
+      setTimeout(() => g.remove(), 1400);
     },
     _init() {
       const n = this._items.length, px = new Float64Array(n * 2), ll = new Float64Array(n * 2), w = new Float32Array(n);
@@ -337,6 +350,10 @@
       d.cls = new Int8Array(d.cls); d.g = new Float32Array(d.g); d.vis = new Float32Array(d.vis);
       if ((q.interp || CFG.modo === 'calorcol') && COLS.zonas.length) this._recortarPorColonias(d, q);
       ctx.putImageData(new ImageData(new Uint8ClampedArray(d.img), d.DW, d.DH), 0, 0);
+      if (this._animarProx) {               // la zona nueva aparece con un destello
+        this._animarProx = false;
+        c.classList.remove('aparece'); void c.offsetWidth; c.classList.add('aparece');
+      }
       if (!q.interp && CFG.dots && q.z >= 10) this._puntos(ctx, d, q.z);
       this._shown = q; this._data = d;
       this._sincronizar();
@@ -745,6 +762,7 @@
     pane('calor', 410, false); pane('colonias', 420, false); pane('etiquetas', 430, false); pane('resaltado', 440, false); pane('critico', 620, false); pane('pines', 630);
     ponerBase();
     rainLabels = L.layerGroup().addTo(map);
+    fantasmas = L.layerGroup().addTo(map);
     critLayer = L.layerGroup().addTo(map);
     HD = new HeatLayer().addTo(map);
     LL = new HeatLayer({ interp: true, radio: 26000 }).addTo(map); LL.setVisible(false);
@@ -818,8 +836,7 @@
   }
   function pintarLluviaActual() {
     LL.opt.radio = RADIO_PLUVIO;
-    const ests = pluviometros();
-    const con = ests.filter(e => valorEstacion(e) != null);
+    const con = pluviometros().filter(e => valorEstacion(e) != null);   // sin dato en la ventana = no se dibuja
     const items = con.map(e => ({ lat: e.lat, lng: e.lng, w: valorEstacion(e), ref: { estacion: e.id } }));
     const max = items.length ? Math.max(...items.map(x => x.w)) : 0;
     const rango = S.ventana === 'a24' ? [0, Math.max(S.data.umbrales.alerta, Math.ceil(max))] : [0, Math.max(50, Math.ceil(max / 10) * 10)];
@@ -830,15 +847,29 @@
       LL.zonaClase = zc;
     }
     const firma = 'actual|' + S.ventana + '|' + items.map(x => `${x.ref.estacion}:${x.w}@${x.lat},${x.lng}`).join(',') + '|' + rango.join('-');
-    if (!LL.setData(items, firma)) LL.request();
+    // ¿Qué cambió desde la última vez? (solo se anima si es la misma vista y ya había datos)
+    const clave = S.ventana, previo = S.prevPluv && S.prevPluv.clave === clave ? S.prevPluv.m : null;
+    const ahora = new Map(con.map(e => [e.id, { lat: e.lat, lng: e.lng, v: valorEstacion(e) }]));
+    const cambio = previo && firma !== LL._firma;
+    if (!LL.setData(items, firma, !!cambio)) LL.request();
     LL.setVisible(true);
-    // Cada pluviómetro con su lectura
-    ests.forEach(e => {
-      const v = valorEstacion(e), sin = v == null;
+    // Pluviómetros quitados o movidos: su etiqueta se desvanece en el lugar anterior
+    if (previo) previo.forEach((p, id) => {
+      const n = ahora.get(id);
+      if (n && n.lat === p.lat && n.lng === p.lng) return;
+      const icon = L.divIcon({ className: '', iconSize: [0, 0], html: `<div class="pluv sale"><span class="pdot"></span><span class="plbl">${fmt(p.v)} mm<small>${esc(id)}</small></span></div>` });
+      const m = L.marker([p.lat, p.lng], { icon, pane: 'critico', interactive: false, keyboard: false }).addTo(fantasmas);
+      setTimeout(() => fantasmas.removeLayer(m), 1300);
+    });
+    // Cada pluviómetro con su lectura; los nuevos o cambiados aparecen con ondas
+    con.forEach(e => {
+      const v = valorEstacion(e), p = previo && previo.get(e.id);
+      const nuevo = previo && (!p || p.v !== v || p.lat !== e.lat || p.lng !== e.lng);
       const icon = L.divIcon({ className: '', iconSize: [0, 0],
-        html: `<div class="pluv${sin ? ' sin' : ''}"><span class="pdot"></span><span class="plbl">${sin ? 'sin lectura' : fmt(v) + ' mm'}<small>${esc(e.id)}</small></span></div>` });
+        html: `<div class="pluv${nuevo ? ' nuevo' : ''}"><span class="onda"></span><span class="onda o2"></span><span class="pdot"></span><span class="plbl">${fmt(v)} mm<small>${esc(e.id)}</small></span></div>` });
       L.marker([e.lat, e.lng], { icon, pane: 'critico', interactive: false, keyboard: false }).addTo(rainLabels);
     });
+    S.prevPluv = { clave, m: ahora };
   }
   function pintarLluvia() {
     rainLabels.clearLayers();
@@ -942,7 +973,8 @@
         .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
       // Incluye las coordenadas: si se corrige la ubicación de un reporte, el mapa de calor se recalcula
       const firma = S.modo + '|' + S.capa + '|' + items.map(x => `${x.ref.id}@${x.lat},${x.lng}`).join(',');
-      HD.setData(items, firma);
+      const misma = HD._firma && HD._firma.startsWith(S.modo + '|' + S.capa + '|');
+      HD.setData(items, firma, esActual() && misma);
       HD.setVisible(modoCalor());
     }
     calcularZonas(S.capa === 'vidas' ? lista.filter(esVida) : lista);
@@ -1281,7 +1313,7 @@
           `<table class="t"><thead><tr><th>Pluviómetro</th><th class="num">Últ. 24 h</th><th class="num">7 días</th><th class="num">Temporada</th><th>Última lectura</th><th></th></tr></thead>
           <tbody>${ests.map(e => `<tr><td><b>${esc(e.id)}</b>${e.colonia ? `<br><small style="color:#8a909c">${esc(e.colonia)}</small>` : ''}</td>
             <td class="num"><b${cls(e.h24)}>${e.h24 == null ? '–' : fmt(e.h24)}</b></td><td class="num">${e.d7 == null ? '–' : fmt(e.d7)}</td><td class="num">${e.total == null ? '–' : fmt(e.total)}</td>
-            <td>${e.ultima ? fechaHora(e.ultima.ts) : '<span style="color:#8a909c">sin lecturas</span>'}</td>
+            <td>${e.ultima ? fechaHora(e.ultima.ts) : ''}</td>
             <td><button class="go-sm" data-ll="${e.lat},${e.lng}">Ver</button></td></tr>`).join('')}</tbody></table>`}
         ${sinCoord > 0 ? `<p class="note">${sinCoord} pluviómetro(s) sin coordenadas no aparecen en el mapa: agrégalas en la pestaña "Pluviómetros".</p>` : ''}
       </div>`;
@@ -1471,7 +1503,7 @@
     S.periodoPorModo[S.modo] = S.periodo; S.ventanaPorModo[S.modo] = S.ventana;
     S.modo = m; try { localStorage.setItem('modoDatos', m); } catch (e) {}
     S.periodo = S.periodoPorModo[m]; S.ventana = S.ventanaPorModo[m];
-    S.tipo = null; S.grupo = null;
+    S.tipo = null; S.grupo = null; S.prevPluv = null;
     modoUI();
     if (!S.raw) return;
     aplicarModo(); firma = firmaDatos();
@@ -1604,7 +1636,7 @@
       }
       firma = nueva;
       pintarLive();
-      clearTimeout(cargar.t); cargar.t = setTimeout(cargar, Math.max(30, Math.min(120, d.refrescoSegundos || 60)) * 1000);
+      clearTimeout(cargar.t); cargar.t = setTimeout(cargar, Math.max(15, Math.min(30, d.refrescoSegundos || 30)) * 1000);
     } catch (e) {
       $('#live').classList.add('err'); $('#live').classList.remove('ok');
       $('#liveTxt').textContent = 'Sin conexión con el servidor · reintentando';

@@ -1,7 +1,8 @@
 // =====================================================================
 //  MONITOR DE RIESGO POR LLUVIAS – BAJA CALIFORNIA
 //  Servidor para Railway: lee en vivo las hojas de Google Sheets
-//  (Dependencias y Ciudadanía), las normaliza y agrega el pronóstico
+//  (Dependencias y Ciudadanía = HISTÓRICO; hoja de incidencias actuales
+//  y hoja de pluviómetros = ACTUAL), las normaliza y agrega el pronóstico
 //  de lluvia (Open-Meteo). Sirve el dashboard en /public.
 // =====================================================================
 // Sin dependencias externas: solo Node.js 18+ (http, fs, fetch).
@@ -39,6 +40,16 @@ const SHEET_IDS = (process.env.SHEET_IDS ||
   .split(',').map(s => s.trim()).filter(Boolean);
 const SHEET_NAME = process.env.SHEET_NAME || 'Reporte de Incidencias';
 const SHEET_GID = process.env.SHEET_GID || '0';
+// Datos ACTUALES (los alumnos los capturan conforme ocurren): incidencias y lecturas de pluviómetros
+const SHEET_IDS_ACTUAL = (process.env.SHEET_IDS_ACTUAL || '1RRwsieGKYdBjmn_if5q1_g4x4v5flOqHgTgrHh9sIQQ')
+  .split(',').map(s => s.trim()).filter(Boolean);
+const SHEET_GID_ACTUAL = process.env.SHEET_GID_ACTUAL || '0';
+const PLUVIO_SHEET_ID = (process.env.PLUVIO_SHEET_ID || '1lZqE-ctlEGufkFpSYUWRzkuvCPw4fkP0EOZQq1tPbZk').trim();
+const PLUVIO_GID_LECTURAS = process.env.PLUVIO_GID_LECTURAS || '0';
+const PLUVIO_GID_ESTACIONES = process.env.PLUVIO_GID_ESTACIONES || '1';
+const PLUVIO_HORA_DEFECTO = process.env.PLUVIO_HORA_DEFECTO || '08:00';   // si la lectura no trae hora
+const LOCAL_CSV_DIR_ACTUAL = process.env.LOCAL_CSV_DIR_ACTUAL || '';      // solo para pruebas locales
+const LOCAL_PLUVIO_DIR = process.env.LOCAL_PLUVIO_DIR || '';              // solo para pruebas locales
 const REFRESH_SECONDS = Number(process.env.REFRESH_SECONDS || 120);
 const LLUVIA_REFRESH_MIN = Number(process.env.LLUVIA_REFRESH_MIN || 60);
 const DATE_ORDER = (process.env.DATE_ORDER || 'DMY').toUpperCase();
@@ -132,10 +143,13 @@ function enPoligono(lat, lng, poly) {
 }
 
 // ------------------------------------------------------- lectura de hojas
-async function descargarHoja(id) {
+const esIncidencias = enc => enc.some(h => h.startsWith('latitud')) && enc.some(h => h.includes('tipo') && h.includes('incidente'));
+
+// Descarga una pestaña como CSV. Primero por gid; si no, por nombre de pestaña.
+async function descargarHoja(id, { gid = SHEET_GID, nombre = SHEET_NAME, valida = esIncidencias, msg = 'La primera pestaña no es "Reporte de Incidencias"' } = {}) {
   const urls = [
-    `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${SHEET_GID}`,
-    `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(SHEET_NAME)}`,
+    `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${gid}`,
+    `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(nombre)}`,
   ];
   let ultimoError = 'sin respuesta';
   for (const url of urls) {
@@ -146,16 +160,16 @@ async function descargarHoja(id) {
       if (/^\s*<(!doctype|html)/i.test(txt)) { ultimoError = 'La hoja no es pública (compártela como "Cualquier persona con el enlace: Lector")'; continue; }
       const filas = parse(txt);
       const enc = (filas[0] || []).map(C.normalizar);
-      if (enc.some(h => h.startsWith('latitud')) && enc.some(h => h.includes('tipo') && h.includes('incidente'))) return filas;
-      ultimoError = 'La primera pestaña no es "Reporte de Incidencias"';
+      if (valida(enc)) return filas;
+      ultimoError = msg;
     } catch (e) { ultimoError = e.message; }
   }
   throw new Error(ultimoError);
 }
 
-function leerLocal() {
-  return fs.readdirSync(LOCAL_CSV_DIR).filter(f => f.endsWith('.csv')).map(f => ({
-    id: f, filas: parse(fs.readFileSync(path.join(LOCAL_CSV_DIR, f), 'utf8')),
+function leerLocal(dir = LOCAL_CSV_DIR) {
+  return fs.readdirSync(dir).filter(f => f.endsWith('.csv')).sort().map(f => ({
+    id: f, filas: parse(fs.readFileSync(path.join(dir, f), 'utf8')),
   }));
 }
 
@@ -182,7 +196,10 @@ function normalizarHoja(filas, origenId) {
     arroyo: idx('¿es sobre un arroyo?', 'es sobre un arroyo'),
     lat: idx('latitud'),
     lng: idx('longitud'),
-    fecha: idx('mes/ano del incidente'),
+    fecha: idx('mes/ano del incidente', 'fecha del incidente'),
+    hora: idx('hora del incidente'),
+    fallecidos: idx('fallecidos'),
+    rescatados: idx('personas rescatadas'),
     tipos: idx('tipos de incidente', 'tipo de incidente'),
     descripcion: idx('descripcion'),
     personas: idx('personas afectadas (total)', 'personas afectadas'),
@@ -203,6 +220,8 @@ function normalizarHoja(filas, origenId) {
     estado: idx('estado', 'estado de la informacion'),
   };
   const fuente = (col.tipoPersona.length || col.dependencia.length) ? 'dependencia' : 'ciudadania';
+  // En la hoja actual la fecha es exacta (dd/mm/aaaa); en la histórica es mes/año
+  const fechaExacta = col.fecha.length > 0 && enc[col.fecha[0]].startsWith('fecha del incidente');
   const get = (row, k) => {
     for (const i of col[k]) { const v = row[i]; if (v != null && String(v).trim() !== '') return String(v).trim(); }
     return '';
@@ -222,21 +241,35 @@ function normalizarHoja(filas, origenId) {
     for (const t of tipos) if (!seen.has(t.tecnico)) { seen.add(t.tecnico); uniq.push(t); }
     if (!uniq.length && !coordOk) continue;
     const detalle = get(row, 'detalle');
-    const fatal = uniq.some(t => C.TIPOS_FATALES.includes(t.tecnico));
+    const fallecidosTxt = get(row, 'fallecidos');
+    const rescatados = num(get(row, 'rescatados')) || 0;
+    let fatal = uniq.some(t => C.TIPOS_FATALES.includes(t.tecnico));
     let muertes = 0;
-    if (fatal) {
+    if (fallecidosTxt !== '' && num(fallecidosTxt) != null) {
+      muertes = Math.max(0, Math.round(num(fallecidosTxt)));
+      if (muertes > 0) fatal = true;
+      else if (fatal) muertes = 1;
+    } else if (fatal) {
       const m = [...detalle.matchAll(/(ahogamiento fatal|fallecimiento[^:;]*|muert[^:;]*|falleci[^:;]*)\s*:\s*(\d+)/gi)];
       muertes = m.length ? m.reduce((a, x) => a + Number(x[2]), 0) : 1;
     }
     const principal = uniq.slice().sort((a, b) => b.severidad - a.severidad)[0] || C.clasificarTipo('Sin tipo');
-    const fecha = parseFecha(get(row, 'fecha'), true);
+    const fecha = parseFecha(get(row, 'fecha'), !fechaExacta);
+    let fechaHora = null;
+    if (fecha && fechaExacta) {
+      const h = (get(row, 'hora').match(/^(\d{1,2}):(\d{2})/) || []);
+      fechaHora = new Date(fecha.getUTCFullYear(), fecha.getUTCMonth(), fecha.getUTCDate(), h[1] ? +h[1] : 12, h[2] ? +h[2] : 0);
+    }
     const fechaEnvio = parseFecha(get(row, 'fechaEnvio'));
-    const recur = fuente === 'dependencia' ? get(row, 'recurrenciaDep') : get(row, 'recurrenciaCiu');
+    // Fuente por fila: en la hoja actual una misma hoja trae dependencias y ciudadanía
+    const tipoPersona = get(row, 'tipoPersona');
+    const fuenteFila = /ciudad/i.test(tipoPersona) ? 'ciudadania' : (/depend/i.test(tipoPersona) ? 'dependencia' : fuente);
+    const recur = fuenteFila === 'dependencia' ? get(row, 'recurrenciaDep') : get(row, 'recurrenciaCiu');
     const idTxt = get(row, 'id') || crypto.createHash('md5').update(origenId + '|' + row.join('|')).digest('hex').slice(0, 12);
     out.push({
       id: idTxt,
-      fuente,
-      dependencia: fuente === 'dependencia' ? get(row, 'dependencia') : 'Ciudadanía',
+      fuente: fuenteFila,
+      dependencia: fuenteFila === 'dependencia' ? (get(row, 'dependencia') || 'Dependencia') : 'Ciudadanía',
       municipio: municipioNormal(get(row, 'municipio'), coordOk ? lat : null, coordOk ? lng : null),
       colonia: limpiarColonia(get(row, 'colonia')) || 'Sin colonia',
       coloniaAprox: /^s/i.test(get(row, 'coloniaAprox')),
@@ -246,6 +279,7 @@ function normalizarHoja(filas, origenId) {
       lng: coordOk ? +lng.toFixed(6) : null,
       fecha: fecha ? fecha.toISOString().slice(0, 10) : null,
       anio: fecha ? fecha.getUTCFullYear() : null,
+      fechaHora: fechaHora ? fechaHora.toISOString() : null,
       fechaEnvio: fechaEnvio ? fechaEnvio.toISOString() : null,
       tipos: uniq.map(t => t.tecnico),
       grupos: [...new Set(uniq.map(t => t.grupo))],
@@ -254,6 +288,7 @@ function normalizarHoja(filas, origenId) {
       severidad: principal.severidad,
       fatal,
       muertes,
+      rescatados,
       personas: num(get(row, 'personas')) || 0,
       detalle,
       descripcion: get(row, 'descripcion').slice(0, 400),
@@ -273,16 +308,27 @@ function normalizarHoja(filas, origenId) {
 }
 
 // ----------------------------------------------------------- caché datos
-const cache = { incidentes: [], fuentes: [], actualizado: null, cargando: null };
+// Dos juegos de datos con la misma lógica: el histórico y el actual (capturado por los alumnos)
+const nuevoCache = () => ({ incidentes: [], fuentes: [], actualizado: null, cargando: null });
+const CACHES = { historico: nuevoCache(), actual: nuevoCache() };
+const cache = CACHES.historico;   // compatibilidad con /api/salud
 
-async function refrescarDatos() {
+function refrescarDatos() {
+  return Promise.all([refrescarModo('historico'), refrescarModo('actual'), refrescarPluvio()]);
+}
+
+async function refrescarModo(modo) {
+  const cache = CACHES[modo];
   if (cache.cargando) return cache.cargando;
+  const ids = modo === 'actual' ? SHEET_IDS_ACTUAL : SHEET_IDS;
+  const dirLocal = modo === 'actual' ? LOCAL_CSV_DIR_ACTUAL : LOCAL_CSV_DIR;
+  const gid = modo === 'actual' ? SHEET_GID_ACTUAL : SHEET_GID;
   cache.cargando = (async () => {
     const fuentes = []; let todos = [];
     let hojas = [];
-    if (LOCAL_CSV_DIR) hojas = leerLocal().map(h => ({ ...h, ok: true }));
-    else hojas = await Promise.all(SHEET_IDS.map(async id => {
-      try { return { id, ok: true, filas: await descargarHoja(id) }; }
+    if (dirLocal) hojas = leerLocal(dirLocal).map(h => ({ ...h, ok: true }));
+    else hojas = await Promise.all(ids.map(async id => {
+      try { return { id, ok: true, filas: await descargarHoja(id, { gid }) }; }
       catch (e) { return { id, ok: false, error: e.message }; }
     }));
     for (const h of hojas) {
@@ -297,12 +343,132 @@ async function refrescarDatos() {
       const fuentesOk = new Set(fuentes.filter(f => f.ok).map(f => f.fuente));
       todos = todos.concat(cache.incidentes.filter(i => !fuentesOk.has(i.fuente)));
     }
-    if (todos.length || !cache.incidentes.length) cache.incidentes = todos;
+    // Si todas las hojas respondieron, lo que hay en ellas manda (aunque esté vacía)
+    if (!fallidas.length || todos.length || !cache.incidentes.length) cache.incidentes = todos;
     cache.fuentes = fuentes;
     cache.actualizado = new Date().toISOString();
-    console.log(`[datos] ${cache.incidentes.length} incidentes ·`, fuentes.map(f => f.ok ? `${f.fuente}:${f.filas}` : `ERROR ${f.id}: ${f.error}`).join(' | '));
+    console.log(`[datos ${modo}] ${cache.incidentes.length} incidentes ·`, fuentes.map(f => f.ok ? `${f.fuente}:${f.filas}` : `ERROR ${f.id}: ${f.error}`).join(' | '));
   })().finally(() => { cache.cargando = null; });
   return cache.cargando;
+}
+
+// ------------------------------------------------- pluviómetros (lluvia medida por los alumnos)
+const pluvio = { estaciones: [], lecturas: [], actualizado: null, error: null, cargando: null };
+
+function normalizarPluvio(filasLect, filasEst) {
+  const indice = filas => {
+    const enc = (filas[0] || []).map(C.normalizar);
+    return (...nombres) => {
+      for (const n of nombres) { const nn = C.normalizar(n); const i = enc.findIndex(h => h === nn); if (i >= 0) return i; }
+      for (const n of nombres) { const nn = C.normalizar(n); const i = enc.findIndex(h => h.startsWith(nn)); if (i >= 0) return i; }
+      return -1;
+    };
+  };
+  const val = (row, i) => (i >= 0 && row[i] != null ? String(row[i]).trim() : '');
+  const coordOk = (la, lo) => la != null && lo != null && la > 27.5 && la < 33.2 && lo > -118.5 && lo < -112;
+
+  // Catálogo de pluviómetros (pestaña "Pluviómetros")
+  const cat = new Map();
+  if (filasEst && filasEst.length > 1) {
+    const ix = indice(filasEst);
+    const c = { id: ix('pluviometro (id)', 'pluviometro', 'id'), ubic: ix('ubicacion'), mun: ix('municipio'), col: ix('colonia'), lat: ix('latitud'), lng: ix('longitud') };
+    for (const row of filasEst.slice(1)) {
+      const id = val(row, c.id); if (!id) continue;
+      const la = num(val(row, c.lat)), lo = num(val(row, c.lng));
+      cat.set(C.normalizar(id), { id, nombre: val(row, c.ubic), municipio: val(row, c.mun), colonia: val(row, c.col), lat: coordOk(la, lo) ? la : null, lng: coordOk(la, lo) ? lo : null });
+    }
+  }
+
+  // Lecturas
+  const ix = indice(filasLect);
+  const c = { fecha: ix('fecha de lectura', 'fecha'), hora: ix('hora de lectura', 'hora'), id: ix('pluviometro (id)', 'pluviometro'),
+    mun: ix('municipio'), col: ix('colonia'), lat: ix('latitud'), lng: ix('longitud'), mm: ix('lluvia (mm)', 'lluvia'),
+    horas: ix('horas que cubre la lectura', 'horas'), obs: ix('observaciones'), estado: ix('estado') };
+  const [hd, md] = PLUVIO_HORA_DEFECTO.split(':').map(Number);
+  const ultCoord = new Map(); const lecturas = [];
+  for (const row of filasLect.slice(1)) {
+    if (!row || row.every(v => !String(v || '').trim())) continue;
+    if (/descart|rechaz|duplic/i.test(val(row, c.estado))) continue;
+    const mm = num(val(row, c.mm)); if (mm == null || mm < 0) continue;
+    const f = parseFecha(val(row, c.fecha)); if (!f) continue;
+    const h = val(row, c.hora).match(/^(\d{1,2}):(\d{2})/);
+    const ts = new Date(f.getUTCFullYear(), f.getUTCMonth(), f.getUTCDate(), h ? +h[1] : hd, h ? +h[2] : md);
+    const idTxt = val(row, c.id);
+    const k = C.normalizar(idTxt);
+    const est = k ? cat.get(k) : null;
+    let la = num(val(row, c.lat)), lo = num(val(row, c.lng));
+    if (!coordOk(la, lo)) { la = null; lo = null; }
+    if (la == null && est && est.lat != null) { la = est.lat; lo = est.lng; }
+    if (la == null && k && ultCoord.has(k)) [la, lo] = ultCoord.get(k);
+    if (la != null && k) ultCoord.set(k, [la, lo]);
+    const municipio = val(row, c.mun) || (est && est.municipio) || '';
+    lecturas.push({
+      estacion: idTxt || (la != null ? `${la.toFixed(4)},${lo.toFixed(4)}` : 'Sin ID'),
+      municipio: municipioNormal(municipio, la, lo),
+      colonia: val(row, c.col) || (est && est.colonia) || '',
+      lat: la != null ? +la.toFixed(6) : null, lng: lo != null ? +lo.toFixed(6) : null,
+      mm: r1(mm), horas: num(val(row, c.horas)) || 24, ts: ts.toISOString(),
+      obs: val(row, c.obs).slice(0, 200),
+      // "Capturado por" no se envía al navegador
+    });
+  }
+  lecturas.sort((a, b) => a.ts.localeCompare(b.ts));
+
+  // Resumen por pluviómetro
+  const ahora = Date.now(), porEst = new Map();
+  const hoyISO = fechaISO(new Date());
+  for (const l of lecturas) {
+    const k = C.normalizar(l.estacion);
+    const e = porEst.get(k) || { id: l.estacion, nombre: (cat.get(k) || {}).nombre || '', municipio: l.municipio, colonia: l.colonia,
+      lat: null, lng: null, h24: 0, h72: 0, d7: 0, total: 0, n: 0, ultima: null, dias: {} };
+    const t = Date.parse(l.ts), dh = (ahora - t) / 3600000;
+    if (dh >= 0 && dh <= 24) e.h24 += l.mm;
+    if (dh >= 0 && dh <= 72) e.h72 += l.mm;
+    if (dh >= 0 && dh <= 24 * 7) e.d7 += l.mm;
+    e.total += l.mm; e.n++;
+    if (l.lat != null) { e.lat = l.lat; e.lng = l.lng; }
+    if (l.colonia) e.colonia = l.colonia;
+    if (l.municipio && l.municipio !== 'Sin municipio') e.municipio = l.municipio;
+    e.ultima = { ts: l.ts, mm: l.mm, horas: l.horas };
+    const dia = fechaISO(new Date(t));
+    if (dia <= hoyISO) e.dias[dia] = r1((e.dias[dia] || 0) + l.mm);
+    porEst.set(k, e);
+  }
+  // Pluviómetros dados de alta que aún no tienen lecturas: se muestran sin dato
+  for (const [k, est] of cat) if (!porEst.has(k)) porEst.set(k, { ...est, h24: null, h72: null, d7: null, total: null, n: 0, ultima: null, dias: {} });
+  const estaciones = [...porEst.values()].map(e => ({ ...e, h24: e.h24 == null ? null : r1(e.h24), h72: e.h72 == null ? null : r1(e.h72),
+    d7: e.d7 == null ? null : r1(e.d7), total: e.total == null ? null : r1(e.total),
+    horasDesdeUltima: e.ultima ? Math.round((ahora - Date.parse(e.ultima.ts)) / 360000) / 10 : null }));
+  return { estaciones, lecturas };
+}
+
+async function refrescarPluvio() {
+  if (pluvio.cargando) return pluvio.cargando;
+  pluvio.cargando = (async () => {
+    try {
+      let lect, est = null;
+      if (LOCAL_PLUVIO_DIR) {
+        const arch = leerLocal(LOCAL_PLUVIO_DIR);
+        lect = (arch.find(a => /lectura/i.test(a.id)) || arch[0] || { filas: [[]] }).filas;
+        est = (arch.find(a => /estacion|pluviometros/i.test(a.id)) || {}).filas || null;
+      } else {
+        if (!PLUVIO_SHEET_ID) throw new Error('Sin hoja de pluviómetros configurada (PLUVIO_SHEET_ID)');
+        const esLect = enc => enc.some(h => h.startsWith('lluvia')) && enc.some(h => h.startsWith('pluviometro'));
+        const esEst = enc => enc.some(h => h.startsWith('pluviometro')) && enc.some(h => h.startsWith('latitud'));
+        lect = await descargarHoja(PLUVIO_SHEET_ID, { gid: PLUVIO_GID_LECTURAS, nombre: 'Lecturas de Pluviómetro', valida: esLect,
+          msg: 'La primera pestaña de la hoja de lluvia no es "Lecturas de Pluviómetro"' });
+        try { est = await descargarHoja(PLUVIO_SHEET_ID, { gid: PLUVIO_GID_ESTACIONES, nombre: 'Pluviómetros', valida: esEst, msg: 'Sin pestaña "Pluviómetros"' }); }
+        catch (e) { console.warn('[pluvio] catálogo de pluviómetros:', e.message); }
+      }
+      const r = normalizarPluvio(lect, est);
+      pluvio.estaciones = r.estaciones; pluvio.lecturas = r.lecturas; pluvio.error = null;
+      console.log(`[pluvio] ${r.lecturas.length} lecturas · ${r.estaciones.length} pluviómetros`);
+    } catch (e) {
+      pluvio.error = e.message; console.warn('[pluvio] error:', e.message);
+    }
+    pluvio.actualizado = new Date().toISOString();
+  })().finally(() => { pluvio.cargando = null; });
+  return pluvio.cargando;
 }
 
 // ------------------------------------------------------------ lluvia
@@ -491,12 +657,20 @@ function enviarJSON(res, obj) {
 }
 
 async function datosAPI() {
-  const viejo = !cache.actualizado || (Date.now() - Date.parse(cache.actualizado)) > REFRESH_SECONDS * 1000;
-  if (viejo) { const p = refrescarDatos(); if (!cache.actualizado) await p; }
+  const espera = [];
+  for (const modo of ['historico', 'actual']) {
+    const c = CACHES[modo];
+    const viejo = !c.actualizado || (Date.now() - Date.parse(c.actualizado)) > REFRESH_SECONDS * 1000;
+    if (viejo) { const p = refrescarModo(modo); if (!c.actualizado) espera.push(p); }
+  }
+  const pViejo = !pluvio.actualizado || (Date.now() - Date.parse(pluvio.actualizado)) > REFRESH_SECONDS * 1000;
+  if (pViejo) { const p = refrescarPluvio(); if (!pluvio.actualizado) espera.push(p); }
+  if (espera.length) await Promise.all(espera);
+  const modoJSON = c => ({ actualizado: c.actualizado, fuentes: c.fuentes, incidentes: c.incidentes });
   return {
-    actualizado: cache.actualizado,
-    fuentes: cache.fuentes,
-    incidentes: cache.incidentes,
+    modos: { historico: modoJSON(CACHES.historico), actual: modoJSON(CACHES.actual) },
+    pluvio: { actualizado: pluvio.actualizado, error: pluvio.error, estaciones: pluvio.estaciones,
+      lecturas: pluvio.lecturas.slice(-300) },
     lluvia: { actualizado: lluvia.actualizado, error: lluvia.error, puntos: lluvia.puntos.map(({ dias, ...p }) => p) },
     catalogo: { grupos: C.GRUPOS, factores: C.FACTORES, categorias: C.CATEGORIAS, municipios: C.MUNICIPIOS.map(m => m.nombre),
       demandas: C.DEMANDAS.map(d => ({ id: d.id, nombre: d.nombre, re: d.re.source })) },
@@ -510,7 +684,10 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/api/datos') return enviarJSON(res, await datosAPI());
     if (url.pathname === '/api/lluvia-historica') return enviarJSON(res, historicoAPI());
-    if (url.pathname === '/api/salud') return enviarJSON(res, { ok: true, incidentes: cache.incidentes.length, fuentes: cache.fuentes, lluvia: lluvia.actualizado, errorLluvia: lluvia.error, historico: { estado: hist.estado, listas: Object.keys(hist.celdas).length, total: CELDAS.length, error: hist.error } });
+    if (url.pathname === '/api/salud') return enviarJSON(res, { ok: true, incidentes: cache.incidentes.length, fuentes: cache.fuentes,
+      actual: { incidentes: CACHES.actual.incidentes.length, fuentes: CACHES.actual.fuentes },
+      pluviometros: { lecturas: pluvio.lecturas.length, estaciones: pluvio.estaciones.length, error: pluvio.error },
+      lluvia: lluvia.actualizado, errorLluvia: lluvia.error, historico: { estado: hist.estado, listas: Object.keys(hist.celdas).length, total: CELDAS.length, error: hist.error } });
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/') rel = '/index.html';
     const file = path.normalize(path.join(PUBLIC, rel));

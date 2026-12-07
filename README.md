@@ -54,9 +54,26 @@ Comprobación rápida: `https://TU-DOMINIO/api/salud` debe mostrar `"ok": true` 
 | `UMBRAL_ALERTA_MM` | mm en 24 h para "Alerta" | `25` |
 | `UMBRAL_EMERGENCIA_MM` | mm en 24 h para "Emergencia" | `50` |
 | `DATE_ORDER` | si las fechas de la hoja están en mes/día usa `MDY` | `DMY` |
+| `SHEET_IDS_ACTUAL` | ID de la hoja "Reportes de Riesgo BC ACTUAL (Incidencias)" | la hoja creada en Drive |
+| `PLUVIO_SHEET_ID` | ID de la hoja "Lluvia mm ACTUAL (Pluviometros)" | la hoja creada en Drive |
+| `PLUVIO_HORA_DEFECTO` | hora que se usa si una lectura no trae hora | `08:00` |
 
 Los umbrales son una propuesta inicial: ajústenlos con Protección Civil según la experiencia local
 (en Tijuana se han visto inundaciones con 15–20 mm).
+
+## Modo Histórico / Actual
+
+Arriba a la izquierda del mapa hay un interruptor **Histórico ↔ Actual**. Cambia todo a la vez: mapa de calor,
+muertes y rescates, lluvia y los tres reportes. La capa (Incidentes, Muertes y rescates, Lluvia) se sigue eligiendo igual.
+
+- **Histórico** (naranja): las dos hojas de Rosarito de siempre. Arriba a la derecha dice "Histórico · N reportes".
+- **Actual** (verde): lo que capturan los alumnos. Arriba a la derecha dice "En vivo · N reportes".
+  - Incidentes: hoja **Reportes de Riesgo BC ACTUAL (Incidencias)**. Misma lógica que el histórico; la fecha es exacta (día y hora),
+    tiene columnas propias de **Fallecidos** y **Personas rescatadas**, y **Tipo de persona** decide si cuenta como Dependencia o Ciudadanía.
+  - Lluvia: hoja **Lluvia mm ACTUAL (Pluviometros)**. Cada pluviómetro se da de alta una vez (pestaña "Pluviómetros") y cada lectura es
+    una fila. El mapa interpola los milímetros de los pluviómetros a menos de 12 km de cada colonia (últimas 24 h, 7 días o temporada).
+
+Las dos hojas actuales también deben compartirse como **"Cualquier persona con el enlace" – Lector**.
 
 ## 4. Probar en tu computadora (opcional)
 

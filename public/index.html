@@ -163,7 +163,7 @@
     </nav>
 
 <div class="top-right">
-      <div class="live" id="live" title="Los datos se actualizan solos conforme se llenan las hojas de Google">
+      <div class="live hist" id="live" title="Los datos se actualizan solos conforme se llenan las hojas de Google">
         <span class="pulse"></span><span id="liveTxt">Conectando…</span>
       </div>
       <div class="creditos" tabindex="0" aria-label="Créditos del proyecto">
@@ -178,10 +178,16 @@
     <div id="map" aria-label="Mapa de calor"></div>
 
     <div class="map-ctrl">
-      <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
-        <button data-v="incidentes" class="on">Incidentes</button>
-        <button data-v="vidas">Muertes y rescates</button>
-        <button data-v="lluvia">Lluvia (mm)</button>
+      <div class="ctrl-row">
+        <!-- Interruptor de datos: Histórico (hojas de Rosarito) ↔ Actual (lo que capturan los alumnos) -->
+        <button class="modo-sw" id="modoSw" type="button" role="switch" aria-checked="false" title="Cambiar entre datos históricos y datos actuales">
+          <span class="ms-l">Histórico</span><span class="ms-track" aria-hidden="true"><span class="ms-knob"></span></span><span class="ms-r">Actual</span>
+        </button>
+        <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
+          <button data-v="incidentes" class="on">Incidentes</button>
+          <button data-v="vidas">Muertes y rescates</button>
+          <button data-v="lluvia">Lluvia (mm)</button>
+        </div>
       </div>
       <div class="seg seg-map seg-sub" id="ventana" role="group" aria-label="Ventana de lluvia" hidden>
         <button data-v="pasado24" class="on">Últimas 24 h</button>

@@ -7,6 +7,11 @@
   // ------------------------------------------------------------ estado
   const S = {
     data: null,
+    raw: null,           // respuesta completa del servidor (histórico + actual + pluviómetros)
+    // Modo de datos: 'historico' (hojas de Rosarito) o 'actual' (lo que capturan los alumnos)
+    modo: (() => { try { return localStorage.getItem('modoDatos') === 'actual' ? 'actual' : 'historico'; } catch (e) { return 'historico'; } })(),
+    periodoPorModo: { historico: 'todo', actual: 'todo' },
+    ventanaPorModo: { historico: 'pasado24', actual: 'a24' },
     municipio: 'Tijuana',
     periodo: 'todo',
     fuente: 'todas',
@@ -25,7 +30,18 @@
     primeraCarga: true,
   };
 
-  const VENTANAS = { pasado24: 'últimas 24 h', historico: 'promedio anual histórico' };
+  const VENTANAS = { pasado24: 'últimas 24 h', historico: 'promedio anual histórico', a24: 'últimas 24 h', a7: 'últimos 7 días', atodo: 'toda la temporada' };
+  const esActual = () => S.modo === 'actual';
+  // Opciones que cambian según el modo
+  const PERIODOS = {
+    historico: [['todo', 'Todo el histórico'], ['anio', 'Este año'], ['12m', 'Últimos 12 meses'], ['5a', 'Últimos 5 años']],
+    actual: [['todo', 'Todo lo actual'], ['24h', 'Últimas 24 h'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días']],
+  };
+  const VENTANAS_MODO = {
+    historico: [['pasado24', 'Últimas 24 h'], ['historico', 'Histórico']],
+    actual: [['a24', 'Últimas 24 h'], ['a7', '7 días'], ['atodo', 'Temporada']],
+  };
+  const RADIO_PLUVIO = 12000;   // m: alcance de cada pluviómetro al interpolar la lluvia medida
   const VISTAS = {
     'Todo BC': { c: [31.2, -115.8], z: 7 },
     'Tijuana': { c: [32.47, -116.95], z: 11 },
@@ -74,6 +90,11 @@
     return d.toLocaleDateString('es-MX', { month: 'short', year: 'numeric' });
   };
   const fechaHora = iso => iso ? new Date(iso).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  // Fecha de un reporte: en el actual se muestra día y hora; en el histórico, mes y año
+  const fechaItem = i => (esActual() && i.fechaHora ? fechaHora(i.fechaHora) : fechaCorta(i.fecha));
+  const isoLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const tiempoItem = i => Date.parse(i.fechaHora || i.fechaEnvio || (i.fecha ? i.fecha + 'T12:00:00' : '')) || 0;
+  const esVida = i => i.fatal || i.grupos.includes('personas') || (i.rescatados || 0) > 0;
   function distM(a, b) {
     const R = 6371000, toR = Math.PI / 180;
     const dLat = (b.lat - a.lat) * toR, dLng = (b.lng - a.lng) * toR;
@@ -91,7 +112,11 @@
       if (S.categoria !== 'todas' && !i.categorias.includes(Number(S.categoria))) return false;
       if (!opts.sinTipo && S.tipo && !i.tipos.includes(S.tipo)) return false;
       if (!opts.sinGrupo && S.grupo && !i.grupos.includes(S.grupo)) return false;
-      if (S.periodo !== 'todo') {
+      if (S.periodo === '24h' || S.periodo === '7d' || S.periodo === '30d') {
+        const t = tiempoItem(i); if (!t) return false;
+        const dias = { '24h': 1, '7d': 7, '30d': 30 }[S.periodo];
+        if (ahora - t > dias * 864e5) return false;
+      } else if (S.periodo !== 'todo') {
         if (!i.fecha) return false;
         const f = new Date(i.fecha + 'T12:00:00');
         if (S.periodo === 'anio' && f.getFullYear() !== anio) return false;
@@ -142,21 +167,33 @@
     const zonas = pts.filter(p => p.municipio === S.municipio && p.tipo === 'zona');
     return zonas.length ? zonas : pts.filter(p => p.municipio === S.municipio);
   }
+  // Pluviómetros (modo actual)
+  function pluviometros(soloMunicipio = false) {
+    const e = ((S.data && S.data.pluvio && S.data.pluvio.estaciones) || []).filter(x => x.lat != null);
+    return soloMunicipio && S.municipio !== 'Todo BC' ? e.filter(x => x.municipio === S.municipio) : e;
+  }
+  const valorEstacion = e => (S.ventana === 'a7' ? e.d7 : S.ventana === 'atodo' ? e.total : e.h24);
+  function medidoMax() {
+    if (!esActual()) return null;
+    const e = pluviometros(true).filter(x => x.h24 != null);
+    return e.length ? e.reduce((a, x) => (x.h24 > a.h24 ? x : a), e[0]) : null;
+  }
   function nivelLluvia() {
-    const pts = puntosLluviaMunicipio();
-    if (!pts.length) return { id: 'nd', nombre: 'Pronóstico no disponible', ico: '?', det: S.data.lluvia.error ? 'No se pudo consultar el servicio meteorológico.' : 'Esperando datos meteorológicos…' };
+    const pts = puntosLluviaMunicipio(), med = medidoMax();
+    if (!pts.length && !med) return { id: 'nd', nombre: 'Pronóstico no disponible', ico: '?', det: S.data.lluvia.error ? 'No se pudo consultar el servicio meteorológico.' : 'Esperando datos meteorológicos…' };
     const U = S.data.umbrales;
-    const maxP = pts.reduce((a, p) => (p.prox24 > a.prox24 ? p : a), pts[0]);
-    const maxH = pts.reduce((a, p) => (p.pasado24 > a.pasado24 ? p : a), pts[0]);
-    const v = Math.max(maxP.prox24, maxH.pasado24);
-    const prob = Math.max(...pts.map(p => p.prob || 0));
+    const maxP = pts.length ? pts.reduce((a, p) => (p.prox24 > a.prox24 ? p : a), pts[0]) : { prox24: 0, nombre: '' };
+    const maxH = pts.length ? pts.reduce((a, p) => (p.pasado24 > a.pasado24 ? p : a), pts[0]) : { pasado24: 0 };
+    const v = Math.max(maxP.prox24, maxH.pasado24, med ? med.h24 : 0);
+    const prob = pts.length ? Math.max(...pts.map(p => p.prob || 0)) : 0;
     let id = 'normal', nombre = 'Sin lluvia significativa', ico = '✓';
     if (v >= U.emergencia) { id = 'emergencia'; nombre = 'Emergencia por lluvia'; ico = '!!'; }
     else if (v >= U.alerta) { id = 'alerta'; nombre = 'Alerta por lluvia'; ico = '!'; }
     else if (v >= U.vigilancia) { id = 'vigilancia'; nombre = 'Vigilancia'; ico = 'i'; }
     const zona = maxP.prox24 > 0 ? ` (${maxP.nombre})` : '';
-    const det = `Próx. 24 h: hasta <b>${fmt(maxP.prox24)} mm</b>${esc(zona)} · Últimas 24 h: ${fmt(maxH.pasado24)} mm · Prob. máx. ${prob}%`;
-    return { id, nombre, ico, det, v, maxP, maxH, prob };
+    let det = pts.length ? `Próx. 24 h: hasta <b>${fmt(maxP.prox24)} mm</b>${esc(zona)} · Últimas 24 h: ${fmt(maxH.pasado24)} mm · Prob. máx. ${prob}%` : 'Pronóstico no disponible';
+    if (med) det += ` · Medido en pluviómetro ${esc(med.id)}: <b>${fmt(med.h24)} mm</b> en 24 h`;
+    return { id, nombre, ico, det, v, maxP, maxH, prob, med };
   }
 
   // ============================================================ MAPA
@@ -485,7 +522,8 @@
       const c = `rgb(${info.color})`;
       el.hidden = false;
       const q = this._shown;
-      el.innerHTML = (q && q.interp ? `<b>${v.toFixed(1)}</b> mm${S.ventana === 'historico' ? ' al año (promedio)' : ' en 24 h'}<br>` : `<b>${fmtD(v)}</b> eventos/km²<br>`) +
+      const sufijo = { historico: ' al año (promedio)', a7: ' en 7 días', atodo: ' en la temporada' }[S.ventana] || ' en 24 h';
+      el.innerHTML = (q && q.interp ? `<b>${v.toFixed(1)}</b> mm${sufijo}${esActual() ? ' (pluviómetros)' : ''}<br>` : `<b>${fmtD(v)}</b> eventos/km²<br>`) +
         `<span class="chipc" style="background:${c};color:${c}"></span>Franja nivel ${info.k + 1} de ${q ? q.N : CFG.classes}<br>` +
         `<span class="mut">Área ${info.areaKm2 < 1 ? info.areaKm2.toFixed(2) : info.areaKm2.toFixed(1)} km² · ${fmt(info.ev)} evento${info.ev === 1 ? '' : 's'} en la franja</span>`;
     },
@@ -561,10 +599,11 @@
       let zi = COLS.cacheZona.get(key);
       if (zi === undefined) { zi = zonaEn(i.lat, i.lng); COLS.cacheZona.set(key, zi); }
       if (zi < 0) continue;
-      const s = st.get(zi) || { n: 0, muertes: 0, personas: 0, tipos: new Map(), anios: new Map(), ultima: null, items: [] };
-      s.n++; s.muertes += i.muertes; s.personas += i.personas;
+      const s = st.get(zi) || { n: 0, muertes: 0, rescatados: 0, personas: 0, tipos: new Map(), anios: new Map(), dias: new Map(), ultima: null, items: [] };
+      s.n++; s.muertes += i.muertes; s.personas += i.personas; s.rescatados += i.rescatados || 0;
       i.tipos.forEach(t => s.tipos.set(t, (s.tipos.get(t) || 0) + 1));
       if (i.anio) s.anios.set(i.anio, (s.anios.get(i.anio) || 0) + 1);
+      const t = tiempoItem(i); if (t) { const k = isoLocal(new Date(t)); s.dias.set(k, (s.dias.get(k) || 0) + 1); }
       if (i.fecha && (!s.ultima || i.fecha > s.ultima)) s.ultima = i.fecha;
       s.items.push(i);
       st.set(zi, s);
@@ -602,7 +641,18 @@
     COLS.hl.setStyle({ color: os ? '#ffffff' : '#0d1b2e', fillColor: os ? '#ffffff' : '#0d1b2e' });
   }
 
+  // Modo actual: reportes por día de las últimas 2 semanas
+  function miniDias(s, ancho = 190) {
+    const hoy = new Date(), dias = [];
+    for (let k = 13; k >= 0; k--) { const d = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - k); dias.push([d, s.dias.get(isoLocal(d)) || 0]); }
+    const max = Math.max(1, ...dias.map(x => x[1])), H = 26, bw = ancho / dias.length;
+    let svg = `<svg class="spark" viewBox="0 0 ${ancho} ${H + 11}" width="${ancho}" height="${H + 11}" aria-hidden="true">`;
+    dias.forEach(([, v], k) => { const h = v ? Math.max(2, v / max * H) : 1; svg += `<rect x="${k * bw + 1.5}" y="${H - h}" width="${bw - 3}" height="${h}" rx="1.5" class="${v ? 'on' : ''}"/>`; });
+    const dm = d => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+    return svg + `<text x="0" y="${H + 10}">${dm(dias[0][0])}</text><text x="${ancho}" y="${H + 10}" text-anchor="end">hoy</text></svg>`;
+  }
   function miniHistorico(s, ancho = 190) {
+    if (esActual()) return miniDias(s, ancho);
     const hoy = new Date().getFullYear(), anios = [];
     for (let a = hoy - 9; a <= hoy; a++) anios.push([a, s.anios.get(a) || 0]);
     const previos = [...s.anios.entries()].filter(([a]) => a < hoy - 9).reduce((t, [, v]) => t + v, 0);
@@ -628,7 +678,10 @@
     const anios = [...s.anios.keys()].sort();
     h += `<div class="tt-l"><b>${s.n}</b> reporte${s.n > 1 ? 's' : ''}${s.muertes ? ` · <b class="rojo">${s.muertes} fallecimiento${s.muertes > 1 ? 's' : ''}</b>` : ''} · lugar ${COLS.rank.get(z.i)} de ${COLS.conReportes}</div>`;
     if (tipo) h += `<div class="mut">Más frecuente: ${esc(tipo[0])}</div>`;
-    if (anios.length) h += `<div class="mut">Histórico ${anios[0]}${anios.length > 1 ? '–' + anios[anios.length - 1] : ''} · último: ${fechaCorta(s.ultima)}</div>`;
+    if (esActual()) {
+      const ult = s.items.reduce((a, i) => (tiempoItem(i) > tiempoItem(a) ? i : a), s.items[0]);
+      h += `<div class="mut">Último reporte: ${fechaItem(ult)}${s.rescatados ? ` · ${s.rescatados} rescatada${s.rescatados > 1 ? 's' : ''}` : ''}</div>`;
+    } else if (anios.length) h += `<div class="mut">Histórico ${anios[0]}${anios.length > 1 ? '–' + anios[anios.length - 1] : ''} · último: ${fechaCorta(s.ultima)}</div>`;
     return h + miniHistorico(s, 200) + `<div class="tt-hint">Clic para ver la ficha</div>`;
   }
   function fichaZona(z) {
@@ -640,10 +693,10 @@
     if (!s) return h + `<div class="f-l">Sin reportes con los filtros actuales.</div><div class="cb"><button id="fichaZoom">Acercar</button></div>`;
     const tipos = [...s.tipos.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
     h += `<div class="f-kpis"><div><b>${s.n}</b>reportes</div><div><b class="${s.muertes ? 'rojo' : ''}">${s.muertes}</b>fallecimientos</div><div><b>${COLS.rank.get(z.i)}°</b>de ${COLS.conReportes}</div></div>`;
-    h += `<div class="f-s">Reportes por año</div>${miniHistorico(s, 250)}`;
+    h += `<div class="f-s">${esActual() ? 'Reportes por día (últimas 2 semanas)' : 'Reportes por año'}</div>${miniHistorico(s, 250)}`;
     h += `<div class="f-s">Lo que más ocurre</div>` + tipos.map(([t, n]) => `<div class="f-r"><span>${esc(t)}</span><b>${n}</b></div>`).join('');
-    const ult = s.items.slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).slice(0, 3);
-    h += `<div class="f-s">Últimos reportes</div>` + ult.map(i => `<div class="f-r"><span>${esc(i.tipos[0] || 'Incidente')}</span><span class="mut">${fechaCorta(i.fecha)}</span></div>`).join('');
+    const ult = s.items.slice().sort((a, b) => tiempoItem(b) - tiempoItem(a)).slice(0, 3);
+    h += `<div class="f-s">Últimos reportes</div>` + ult.map(i => `<div class="f-r"><span>${esc(i.tipos[0] || 'Incidente')}</span><span class="mut">${fechaItem(i)}</span></div>`).join('');
     return h + `<div class="cb"><button id="fichaZoom">Acercar</button></div>`;
   }
   function seleccionarZona(zi) {
@@ -748,10 +801,50 @@
     const st = statsLluvia(ci); if (!st) return null;
     return S.ventana === 'historico' ? st.promedio : st.h24;
   }
+  // ---- Lluvia ACTUAL: medida por pluviómetros e interpolada con la misma lógica (y colores) que el histórico
+  const centroZona = z => z.c || (z.c = { lat: (z.bb[0] + z.bb[2]) / 2, lng: (z.bb[1] + z.bb[3]) / 2 });
+  function pluvCercanos(z, ests = pluviometros()) {
+    const c = centroZona(z);
+    return ests.map(e => ({ e, d: distM(c, e) })).filter(x => x.d <= RADIO_PLUVIO).sort((a, b) => a.d - b.d);
+  }
+  function valorZonaActual(z, ests) {
+    let num = 0, den = 0;
+    for (const { e, d } of pluvCercanos(z, ests)) {
+      const v = valorEstacion(e); if (v == null) continue;
+      const q = (1 - (d / RADIO_PLUVIO) ** 2) ** 2 + 1e-4; num += q * v; den += q;
+    }
+    return den ? num / den : null;
+  }
+  function pintarLluviaActual() {
+    LL.opt.radio = RADIO_PLUVIO;
+    const ests = pluviometros();
+    const con = ests.filter(e => valorEstacion(e) != null);
+    const items = con.map(e => ({ lat: e.lat, lng: e.lng, w: valorEstacion(e), ref: { estacion: e.id } }));
+    const max = items.length ? Math.max(...items.map(x => x.w)) : 0;
+    const rango = S.ventana === 'a24' ? [0, Math.max(S.data.umbrales.alerta, Math.ceil(max))] : [0, Math.max(50, Math.ceil(max / 10) * 10)];
+    LL.setRango(rango);
+    if (COLS.zonas.length) {
+      const N = LLUVIA_PAL.length, zc = new Int8Array(COLS.zonas.length).fill(-1);
+      COLS.zonas.forEach(z => { const v = valorZonaActual(z, con); if (v != null) zc[z.i] = Math.max(0, Math.min(N - 1, Math.floor((v - rango[0]) / (rango[1] - rango[0]) * N))); });
+      LL.zonaClase = zc;
+    }
+    const firma = 'actual|' + S.ventana + '|' + items.map(x => `${x.ref.estacion}:${x.w}`).join(',') + '|' + rango.join('-');
+    if (!LL.setData(items, firma)) LL.request();
+    LL.setVisible(true);
+    // Cada pluviómetro con su lectura
+    ests.forEach(e => {
+      const v = valorEstacion(e), sin = v == null;
+      const icon = L.divIcon({ className: '', iconSize: [0, 0],
+        html: `<div class="pluv${sin ? ' sin' : ''}"><span class="pdot"></span><span class="plbl">${sin ? 'sin lectura' : fmt(v) + ' mm'}<small>${esc(e.id)}</small></span></div>` });
+      L.marker([e.lat, e.lng], { icon, pane: 'critico', interactive: false, keyboard: false }).addTo(rainLabels);
+    });
+  }
   function pintarLluvia() {
     rainLabels.clearLayers();
     if (S.capa !== 'lluvia') { LL.setVisible(false); return; }
     HD.setVisible(false);
+    if (esActual()) return pintarLluviaActual();
+    LL.opt.radio = 26000;
     const h = S.hist;
     if (!h) { LL.setData([], 'vacio'); LL.setVisible(true); return; }
     const items = h.celdas.map((c, i) => ({ lat: c.lat, lng: c.lng, w: valorLluvia(i), ref: { celda: i } })).filter(x => x.w != null);
@@ -778,7 +871,36 @@
     svg += `<text x="0" y="${alto + 10}">${esc(pares[0][0])}</text><text x="${ancho}" y="${alto + 10}" text-anchor="end">${esc(pares[pares.length - 1][0])}</text></svg>`;
     return svg;
   }
+  function barrasDias(e, ancho, alto = 30) {
+    const hoy = new Date(), pares = [];
+    for (let k = 13; k >= 0; k--) { const d = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - k); pares.push([k ? d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }) : 'hoy', (e.dias || {})[isoLocal(d)] ?? null]); }
+    return barrasMm(pares, ancho, alto);
+  }
+  function tooltipLluviaActual(z) {
+    let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
+    const cerca = pluvCercanos(z);
+    if (!cerca.length) return h + `<div class="tt-l">Sin pluviómetro a menos de ${RADIO_PLUVIO / 1000} km</div>`;
+    const v = valorZonaActual(z, cerca.map(x => x.e)), { e, d } = cerca[0];
+    h += `<div class="tt-l"><b class="azul">${v == null ? '–' : v.toFixed(1)} mm</b> ${VENTANAS[S.ventana]} (estimado)</div>`;
+    h += `<div class="mut">Pluviómetro más cercano: <b>${esc(e.id)}</b> a ${(d / 1000).toFixed(1)} km${e.ultima ? ` · última lectura ${fechaHora(e.ultima.ts)}` : ''}</div>`;
+    if (e.n) h += barrasDias(e, 200);
+    return h + `<div class="tt-hint">Clic para ver los pluviómetros</div>`;
+  }
+  function fichaLluviaActual(z) {
+    let h = `<button class="fx" id="fichaCerrar" aria-label="Cerrar">×</button>
+      <div class="f-k azul">Lluvia medida · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div><div class="f-t">${nombresZona(z, 8)}</div>`;
+    const cerca = pluvCercanos(z);
+    if (!cerca.length) return h + `<div class="f-l">No hay pluviómetros a menos de ${RADIO_PLUVIO / 1000} km de esta colonia.</div><div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+    const { e } = cerca[0];
+    h += `<div class="f-kpis"><div><b class="azul">${e.h24 == null ? '–' : fmt(e.h24)}</b>mm últimas 24 h</div><div><b>${e.d7 == null ? '–' : fmt(e.d7)}</b>mm 7 días</div><div><b>${e.total == null ? '–' : fmt(e.total)}</b>mm temporada</div></div>`;
+    h += `<div class="f-s">Pluviómetro ${esc(e.id)}${e.nombre ? ' · ' + esc(e.nombre) : ''} (mm por día)</div>${barrasDias(e, 250, 34)}`;
+    h += `<div class="f-s">Pluviómetros cercanos</div>` + cerca.slice(0, 5).map(({ e: x, d }) => `<div class="f-r"><span>${esc(x.id)} <span class="mut">${(d / 1000).toFixed(1)} km</span></span><b>${x.h24 == null ? 'sin lectura' : fmt(x.h24) + ' mm / 24 h'}</b></div>`).join('');
+    if (e.ultima) h += `<div class="f-r"><span>Última lectura</span><b>${fechaHora(e.ultima.ts)} · ${fmt(e.ultima.mm)} mm</b></div>`;
+    h += `<div class="note sm">Fuente: lecturas manuales de pluviómetros capturadas por alumnos. El valor de la colonia se estima con los pluviómetros a menos de ${RADIO_PLUVIO / 1000} km.</div>`;
+    return h + `<div class="cb"><button id="fichaZoom">Acercar</button></div>`;
+  }
   function tooltipLluvia(z) {
+    if (esActual()) return tooltipLluviaActual(z);
     const st = statsLluvia(celdaDeZona(z.i));
     let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
     if (!st) return h + `<div class="tt-l">${S.hist ? 'Sin datos de lluvia para esta zona' : 'Cargando datos de lluvia…'}</div>`;
@@ -788,6 +910,7 @@
     return h + `<div class="tt-hint">Clic para ver el histórico de lluvia</div>`;
   }
   function fichaLluvia(z) {
+    if (esActual()) return fichaLluviaActual(z);
     const st = statsLluvia(celdaDeZona(z.i));
     let h = `<button class="fx" id="fichaCerrar" aria-label="Cerrar">×</button>
       <div class="f-k azul">Lluvia · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div><div class="f-t">${nombresZona(z, 8)}</div>`;
@@ -808,13 +931,13 @@
   function pintarMapa(lista) {
     pintarLluvia();
     if (S.capa !== 'lluvia') {
-      const items = lista.filter(i => i.lat != null && (S.capa !== 'vidas' || i.fatal || i.grupos.includes('personas')))
+      const items = lista.filter(i => i.lat != null && (S.capa !== 'vidas' || esVida(i)))
         .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
-      const firma = S.capa + '|' + items.map(x => x.ref.id).join(',');
+      const firma = S.modo + '|' + S.capa + '|' + items.map(x => x.ref.id).join(',');
       HD.setData(items, firma);
       HD.setVisible(modoCalor());
     }
-    calcularZonas(S.capa === 'vidas' ? lista.filter(i => i.fatal || i.grupos.includes('personas')) : lista);
+    calcularZonas(S.capa === 'vidas' ? lista.filter(esVida) : lista);
     estiloColonias();
     if (COLS.selIdx >= 0 && !$('#ficha').hidden) $('#ficha').innerHTML = fichaZona(COLS.zonas[COLS.selIdx]);
     pintarLeyenda();
@@ -824,6 +947,17 @@
 
   function pintarLeyenda() {
     const el = $('#legend');
+    if (S.capa === 'lluvia' && esActual()) {
+      const p = S.data.pluvio || {}, ests = pluviometros(), con = ests.filter(e => valorEstacion(e) != null);
+      el.innerHTML = `<h4>Lluvia medida por pluviómetros · ${esc(VENTANAS[S.ventana])}</h4>
+        <div class="lbar" id="lgBar"></div>
+        <div class="ends"><span id="lgMin">–</span><span>Menos → Más lluvia</span><span id="lgMax">–</span></div>` +
+        `<div class="row">${p.error ? `<span class="rojo">Hoja de lluvia: ${esc(p.error)}</span>` :
+          !ests.length ? 'Aún no hay pluviómetros con lecturas' :
+          `${con.length} de ${ests.length} pluviómetro${ests.length > 1 ? 's' : ''} con dato · alcance ${RADIO_PLUVIO / 1000} km`}</div>`;
+      LL.leyenda();
+      return;
+    }
     if (S.capa === 'lluvia') {
       const h = S.hist;
       el.innerHTML = `<h4>${S.ventana === 'historico' ? 'Lluvia promedio anual por colonia' : 'Lluvia de las últimas 24 h por colonia'}</h4>
@@ -842,7 +976,7 @@
         <div class="row"><span class="sw-verde"></span>Sin reportes</div>`;
       return;
     }
-    el.innerHTML = `<h4>${S.capa === 'vidas' ? 'Eventos con personas en riesgo por km²' : 'Eventos por km²'}</h4>
+    el.innerHTML = `<h4>${S.capa === 'vidas' ? 'Eventos con personas en riesgo por km²' : 'Eventos por km²'}${esActual() ? ' · actuales' : ''}</h4>
       <div class="lbar" id="lgBar"></div>
       <div class="ends"><span id="lgMin">–</span><span>Baja → Alta densidad</span><span id="lgMax">–</span></div>` +
       `<div class="row">${CFG.modo === 'calorcol' ? '<span class="sw-verde"></span>Sin reportes ' : ''}${CFG.dots ? `<span class="sw" style="background:${oscuro() ? '#fff' : '#142033'};margin-left:${CFG.modo === 'calorcol' ? 8 : 0}px"></span>Reporte <span class="sw" style="background:#ff3b3b;margin-left:8px"></span>Fallecimiento` : ''}</div>`;
@@ -943,10 +1077,11 @@
     i.linksEvidencia.forEach((u, k) => { if (safeUrl(u)) links.push(`<a href="${esc(u)}" target="_blank" rel="noopener">Evidencia ${k + 1}</a>`); });
     return `<div class="pop">
       <h5>${esc(i.colonia)}${i.calle ? ' · ' + esc(i.calle) : ''}</h5>
-      <div class="meta">${esc(i.municipio)} · ${fechaCorta(i.fecha)} · ${i.fuente === 'dependencia' ? esc(i.dependencia) : 'Reporte ciudadano'}</div>
+      <div class="meta">${esc(i.municipio)} · ${fechaItem(i)} · ${i.fuente === 'dependencia' ? esc(i.dependencia) : 'Reporte ciudadano'}</div>
       <div>${i.tipos.map(t => `<span class="tag${['Ahogamiento fatal', 'Fallecimiento asociado al fenómeno'].includes(t) ? ' fatal' : ''}">${esc(t)}</span>`).join('')}</div>
       ${i.descripcion ? `<div style="margin:4px 0">${esc(i.descripcion)}</div>` : ''}
       ${i.muertes ? `<div><b style="color:#9b1c1c">${i.muertes} fallecimiento(s)</b></div>` : ''}
+      ${i.rescatados ? `<div>Personas rescatadas: <b>${fmt(i.rescatados)}</b></div>` : ''}
       ${i.personas ? `<div>Personas afectadas: <b>${fmt(i.personas)}</b></div>` : ''}
       ${i.unidades && i.unidades !== '0' ? `<div>Unidades: ${esc(i.unidades)}</div>` : ''}
       ${i.resultados && i.resultados !== '0' ? `<div style="color:#4f5663;font-size:12px;margin-top:4px">${esc(i.resultados)}</div>` : ''}
@@ -991,7 +1126,17 @@
   }
 
   function lugarTxt() { return S.municipio === 'Todo BC' ? 'Baja California' : S.municipio; }
-  function periodoTxt() { return { todo: 'en todo el histórico', anio: 'en lo que va del año', '12m': 'en los últimos 12 meses', '5a': 'en los últimos 5 años' }[S.periodo]; }
+  function periodoTxt() {
+    if (esActual()) return { todo: 'en los reportes actuales', '24h': 'en las últimas 24 horas', '7d': 'en los últimos 7 días', '30d': 'en los últimos 30 días' }[S.periodo] || '';
+    return { todo: 'en todo el histórico', anio: 'en lo que va del año', '12m': 'en los últimos 12 meses', '5a': 'en los últimos 5 años' }[S.periodo] || '';
+  }
+  // Aviso al inicio de cada panel: qué datos se están viendo
+  function avisoModo() {
+    if (!esActual()) return `<div class="modo-aviso"><b>Datos históricos.</b> Reportes de años anteriores. Cambia el interruptor a <b>Actual</b> para ver lo que se está reportando ahora.</div>`;
+    const p = S.data.pluvio || {}, err = (S.data.fuentes || []).find(f => !f.ok);
+    if (err) return `<div class="modo-aviso"><b>No se pudo leer la hoja de reportes actuales:</b> ${esc(err.error)}</div>`;
+    return `<div class="modo-aviso vivo"><b>Datos actuales, en vivo.</b> ${fmt(S.data.incidentes.length)} reporte${S.data.incidentes.length === 1 ? '' : 's'} y ${fmt((p.estaciones || []).length)} pluviómetro${(p.estaciones || []).length === 1 ? '' : 's'}. Se actualiza solo conforme se llenan las hojas.</div>`;
+  }
 
   // ------------------------------------------------------------ módulo EJECUTIVO
   function modEjecutivo(lista) {
@@ -1019,7 +1164,7 @@
 
     const maxC = cols[0] ? cols[0].sev : 1;
     const maxG = grupos[0] ? grupos[0][1] : 1;
-    return `
+    return `${avisoModo()}
       <div class="alert ${nv.id}">
         <div class="ico">${nv.ico}</div>
         <div><div class="lvl">${esc(nv.nombre)}</div><div class="det">${nv.det}</div></div>
@@ -1027,7 +1172,7 @@
       <p class="lectura">${lectura}</p>
       <div class="kpis">
         <div class="kpi"><div class="lab">Incidentes</div><div class="val">${fmt(lista.length)}</div><div class="sub">${pct(conEv, lista.length)}% con evidencia o nota</div></div>
-        <div class="kpi ${muertes ? 'crit' : ''}"><div class="lab">Vidas perdidas</div><div class="val">${fmt(muertes)}</div><div class="sub">${fmt(lista.filter(i => i.grupos.includes('personas')).length)} eventos con personas en riesgo</div></div>
+        <div class="kpi ${muertes ? 'crit' : ''}"><div class="lab">Vidas perdidas</div><div class="val">${fmt(muertes)}</div><div class="sub">${esActual() ? `${fmt(sumBy(lista, i => i.rescatados))} personas rescatadas · ` : ''}${fmt(lista.filter(i => i.grupos.includes('personas')).length)} eventos con personas en riesgo</div></div>
         <div class="kpi"><div class="lab">Personas afectadas</div><div class="val">${fmt(personas)}</div><div class="sub">${(() => { const mx = lista.reduce((a, i) => Math.max(a, i.personas), 0); return mx > personas * 0.5 && personas > 50 ? `1 evento concentra ${fmt(mx)}` : 'reportadas por dependencias'; })()}</div></div>
         <div class="kpi"><div class="lab">Colonias afectadas</div><div class="val">${fmt(cols.length)}</div><div class="sub">${rec.length} puntos recurrentes</div></div>
       </div>
@@ -1051,7 +1196,12 @@
     const zonas = puntosLluviaMunicipio();
     const porMes = S.periodo === 'anio' || S.periodo === '12m';
     let serie;
-    if (porMes) {
+    if (esActual()) {
+      const hoy = new Date(), m = new Map();
+      for (let k = 13; k >= 0; k--) m.set(isoLocal(new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - k)), 0);
+      lista.forEach(i => { const t = tiempoItem(i); if (!t) return; const k = isoLocal(new Date(t)); if (m.has(k)) m.set(k, m.get(k) + 1); });
+      serie = [...m.entries()].map(([k, v]) => [new Date(k + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }), v]);
+    } else if (porMes) {
       const m = new Map();
       const hoy = new Date();
       for (let k = 11; k >= 0; k--) { const d = new Date(hoy.getFullYear(), hoy.getMonth() - k, 1); if (S.periodo === 'anio' && d.getFullYear() !== hoy.getFullYear()) continue; m.set(d.toISOString().slice(0, 7), 0); }
@@ -1073,9 +1223,10 @@
     const recientes = lista.filter(i => i.fechaEnvio).sort((a, b) => b.fechaEnvio.localeCompare(a.fechaEnvio)).slice(0, 6);
     const maxT = tipos[0] ? tipos[0][1] : 1;
 
-    return `
+    return `${avisoModo()}
+      ${esActual() ? seccionPluviometros() : ''}
       ${zonas.length ? `<div class="sec">
-        <h3>Lluvia por zona <small>mm · Open-Meteo</small></h3>
+        <h3>${esActual() ? 'Pronóstico por zona' : 'Lluvia por zona'} <small>mm · Open-Meteo</small></h3>
         <table class="t"><thead><tr><th>${S.municipio === 'Todo BC' ? 'Municipio' : 'Zona'}</th><th class="num">Últ. 24 h</th><th class="num">Próx. 24 h</th><th class="num">Próx. 72 h</th><th class="num">Prob.</th></tr></thead>
         <tbody>${zonas.slice().sort((a, b) => b.prox24 - a.prox24 || b.prox72 - a.prox72).map(z => `<tr><td>${esc(z.nombre)}</td><td class="num">${fmt(z.pasado24)}</td><td class="num"><b>${fmt(z.prox24)}</b></td><td class="num">${fmt(z.prox72)}</td><td class="num">${z.prob || 0}%</td></tr>`).join('')}</tbody></table>
       </div>` : ''}
@@ -1093,7 +1244,7 @@
         <div class="bars">${tipos.map(([t, n]) => barra(esc(t), n, maxT, '', `data-tipo="${esc(t)}"`, S.tipo === t)).join('') || '<div class="empty">Sin datos.</div>'}</div>
       </div>
       <div class="sec">
-        <h3>Incidentes por ${porMes ? 'mes' : 'año del evento'}</h3>
+        <h3>Incidentes por ${esActual() ? 'día <small>últimas 2 semanas</small>' : porMes ? 'mes' : 'año del evento'}</h3>
         ${columnas(serie, 'Incidentes por periodo')}
       </div>
       ${respuesta.length ? `<div class="sec"><h3>Corporaciones que intervinieron <small>menciones</small></h3>
@@ -1105,6 +1256,26 @@
             <div class="tt">${esc(i.tipos[0] || 'Incidente')}${i.tipos.length > 1 ? ` <small style="color:#8a909c;font-weight:500">+${i.tipos.length - 1}</small>` : ''}</div>
             <div class="ds">${esc(i.colonia)} · ${esc(i.municipio)} · ${i.fuente === 'dependencia' ? esc(i.dependencia) : 'Ciudadanía'} · ${fechaHora(i.fechaEnvio)}</div>
           </div>${i.lat != null ? `<button class="go" data-ll="${i.lat},${i.lng}">Ver</button>` : ''}</div>`).join('') || '<div class="empty">Sin reportes con fecha de envío.</div>'}</div>
+      </div>`;
+  }
+
+  // Tabla de pluviómetros (modo actual)
+  function seccionPluviometros() {
+    const p = S.data.pluvio || {};
+    const ests = pluviometros(true).slice().sort((a, b) => (b.h24 ?? -1) - (a.h24 ?? -1) || (b.d7 ?? -1) - (a.d7 ?? -1));
+    const sinCoord = ((p.estaciones || []).length - pluviometros().length);
+    const U = S.data.umbrales;
+    const cls = v => (v == null ? '' : v >= U.emergencia ? ' style="color:#b42323"' : v >= U.alerta ? ' style="color:#c25e00"' : '');
+    return `<div class="sec">
+        <h3>Pluviómetros <small>lluvia medida · mm</small></h3>
+        ${p.error ? `<div class="empty">No se pudo leer la hoja de lluvia: ${esc(p.error)}</div>` :
+          !ests.length ? `<div class="empty">Aún no hay pluviómetros con lecturas${S.municipio !== 'Todo BC' ? ' en ' + esc(S.municipio) : ''}.</div>` :
+          `<table class="t"><thead><tr><th>Pluviómetro</th><th class="num">Últ. 24 h</th><th class="num">7 días</th><th class="num">Temporada</th><th>Última lectura</th><th></th></tr></thead>
+          <tbody>${ests.map(e => `<tr><td><b>${esc(e.id)}</b>${e.colonia ? `<br><small style="color:#8a909c">${esc(e.colonia)}</small>` : ''}</td>
+            <td class="num"><b${cls(e.h24)}>${e.h24 == null ? '–' : fmt(e.h24)}</b></td><td class="num">${e.d7 == null ? '–' : fmt(e.d7)}</td><td class="num">${e.total == null ? '–' : fmt(e.total)}</td>
+            <td>${e.ultima ? fechaHora(e.ultima.ts) : '<span style="color:#8a909c">sin lecturas</span>'}</td>
+            <td><button class="go-sm" data-ll="${e.lat},${e.lng}">Ver</button></td></tr>`).join('')}</tbody></table>`}
+        ${sinCoord > 0 ? `<p class="note">${sinCoord} pluviómetro(s) sin coordenadas no aparecen en el mapa: agrégalas en la pestaña "Pluviómetros".</p>` : ''}
       </div>`;
   }
 
@@ -1133,7 +1304,7 @@
     let t = `AVISO A LA POBLACIÓN · ${lugarTxt().toUpperCase()} · ${hoy}\n\n`;
     if (nv.id !== 'nd') t += `Pronóstico: ${nv.nombre}. ${nv.maxP && nv.maxP.prox24 ? `Se esperan hasta ${nv.maxP.prox24} mm de lluvia en las próximas 24 horas.` : 'No se esperan lluvias importantes en las próximas 24 horas.'}\n\n`;
     t += `${MENSAJE_NIVEL[nv.id]}\n\n`;
-    if (zonas) t += `Zonas con antecedentes de afectaciones por lluvia: ${zonas}.\n\n`;
+    if (zonas) t += `${esActual() ? 'Zonas con afectaciones reportadas en este evento' : 'Zonas con antecedentes de afectaciones por lluvia'}: ${zonas}.\n\n`;
     t += 'Recomendaciones:\n';
     grupos.slice(0, 3).forEach(([g]) => { if (G(g).mensaje) t += `• ${G(g).mensaje}\n`; });
     t += '\nEn caso de emergencia llama al 911. Infórmate solo por canales oficiales.';
@@ -1147,7 +1318,7 @@
     const d = demandas(ciu);
     const maxD = d.dem[0] ? d.dem[0].n : 1;
     const bol = boletin(lista, nv, cols, grupos);
-    return `
+    return `${avisoModo()}
       <div class="alert ${nv.id}">
         <div class="ico">${nv.ico}</div>
         <div><div class="lvl">Mensaje para la población · ${esc(nv.nombre)}</div><div class="det" style="color:#14171c;font-size:13.5px;margin-top:4px">${esc(MENSAJE_NIVEL[nv.id])}</div></div>
@@ -1201,6 +1372,7 @@
   function ponerCapa(v, ventana) {
     S.capa = v;
     $('#capa').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
+    if (ventana && esActual() && ventana === 'pasado24') ventana = 'a24';
     if (ventana) { S.ventana = ventana; $('#ventana').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === ventana)); }
     $('#ventana').hidden = v !== 'lluvia'; $('#btnPuntos').hidden = v === 'lluvia';
     HD.clearHL(); LL.clearHL(); limpiarHoverZona();
@@ -1255,18 +1427,57 @@
     S._cols = colonias(lista);
   }
 
+  // Indicador superior: naranja "Histórico" o verde "En vivo"
   function pintarLive() {
     const d = S.data; const el = $('#live');
     const errores = (d.fuentes || []).filter(f => !f.ok);
-    el.classList.toggle('ok', !errores.length); el.classList.toggle('err', !!errores.length);
+    const actual = esActual();
+    el.classList.toggle('err', !!errores.length);
+    el.classList.toggle('ok', !errores.length && actual);
+    el.classList.toggle('hist', !errores.length && !actual);
+    el.title = actual ? 'Datos actuales: se actualizan solos conforme los alumnos llenan las hojas' : 'Datos históricos de años anteriores';
     $('#liveTxt').textContent = errores.length
-      ? `Error en ${errores.length} hoja(s): ${errores[0].error}`
-      : `En vivo · ${fmt(d.incidentes.length)} reportes · ${hace(d.actualizado)}`;
+      ? `${actual ? 'Actual' : 'Histórico'} · error en ${errores.length} hoja(s): ${errores[0].error}`
+      : actual ? `En vivo · ${fmt(d.incidentes.length)} reportes · ${hace(d.actualizado)}`
+        : `Histórico · ${fmt(d.incidentes.length)} reportes`;
+  }
+
+  // ------------------------------------------------------------ modo de datos (histórico / actual)
+  function aplicarModo() {
+    const d = S.raw; if (!d) return;
+    const m = (d.modos && d.modos[S.modo]) || { incidentes: [], fuentes: [], actualizado: null };
+    S.data = { ...d, incidentes: m.incidentes || [], fuentes: m.fuentes || [], actualizado: m.actualizado };
+  }
+  function modoUI() {
+    const actual = esActual(), sw = $('#modoSw');
+    sw.classList.toggle('actual', actual); sw.setAttribute('aria-checked', actual);
+    document.body.dataset.modoDatos = S.modo;
+    $('#fPeriodo').innerHTML = PERIODOS[S.modo].map(([v, t]) => `<option value="${v}"${v === S.periodo ? ' selected' : ''}>${t}</option>`).join('');
+    $('#ventana').innerHTML = VENTANAS_MODO[S.modo].map(([v, t]) => `<button data-v="${v}" class="${v === S.ventana ? 'on' : ''}">${t}</button>`).join('');
+  }
+  function ponerModo(m) {
+    if (m === S.modo) return;
+    S.periodoPorModo[S.modo] = S.periodo; S.ventanaPorModo[S.modo] = S.ventana;
+    S.modo = m; try { localStorage.setItem('modoDatos', m); } catch (e) {}
+    S.periodo = S.periodoPorModo[m]; S.ventana = S.ventanaPorModo[m];
+    S.tipo = null; S.grupo = null;
+    modoUI();
+    if (!S.raw) return;
+    aplicarModo(); firma = firmaDatos();
+    llenarMunicipios(); render(); pintarLive();
+    if (S.introLista) {
+      enfocarCritico(true);
+      if ($('#critico').hidden) { const v = VISTAS[S.municipio] || VISTAS['Todo BC']; map.flyTo(v.c, v.z, { duration: 1.2 }); }
+    }
+    toast(esActual() ? 'Datos actuales · en vivo' : 'Datos históricos');
   }
 
   // ------------------------------------------------------------ eventos
   let abrirPanelFn = null, menuLibros = () => {};
   function eventos() {
+    S.periodo = S.periodoPorModo[S.modo]; S.ventana = S.ventanaPorModo[S.modo];
+    modoUI();
+    $('#modoSw').addEventListener('click', () => ponerModo(esActual() ? 'historico' : 'actual'));
     $('#fMunicipio').addEventListener('change', e => {
       S.municipio = e.target.value; S.tipo = null; S.grupo = null;
       render(); enfocarCritico(true);
@@ -1339,24 +1550,31 @@
 
   function llenarMunicipios() {
     const conDatos = new Set(S.data.incidentes.map(i => i.municipio));
-    const ops = ['Todo BC', ...S.data.catalogo.municipios.filter(m => conDatos.has(m) || m === 'Tijuana')];
+    const ops = ['Todo BC', ...S.data.catalogo.municipios.filter(m => conDatos.has(m) || m === 'Tijuana' || m === S.municipio)];
     $('#fMunicipio').innerHTML = ops.map(m => `<option ${m === S.municipio ? 'selected' : ''}>${esc(m)}</option>`).join('');
   }
 
   // ------------------------------------------------------------ carga en vivo
   let firma = '';
+  // Huella de lo que se ve: si cambia, se vuelve a dibujar
+  function firmaDatos() {
+    const d = S.data, p = d.pluvio || {}, ult = (p.lecturas || [])[(p.lecturas || []).length - 1];
+    return [S.modo, d.incidentes.length, d.incidentes.map(i => i.id).join(',').length, d.lluvia.actualizado || '',
+      esActual() ? (p.lecturas || []).length + ':' + (ult ? ult.ts + ult.mm : '') + ':' + (p.estaciones || []).length + ':' + (p.error || '') : ''].join('|');
+  }
   async function cargar() {
     try {
       const r = await fetch('/api/datos', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
-      const nueva = d.incidentes.length + '|' + (d.incidentes.map(i => i.id).join(',').length) + '|' + (d.lluvia.actualizado || '');
-      S.data = d;
+      S.raw = d; aplicarModo();
+      const nueva = firmaDatos();
       if (S.primeraCarga) { llenarMunicipios(); S.primeraCarga = false; render(); quizasEnfocar(); }
       else if (nueva !== firma) {
-        const antes = Number(firma.split('|')[0] || 0);
+        const [modoAntes, nAntes] = firma.split('|');
         llenarMunicipios(); render({ mantenerScroll: true }); if (S.enfocado) enfocarCritico(false);
-        if (d.incidentes.length > antes) toast(`${d.incidentes.length - antes} reporte(s) nuevo(s)`);
+        const n = S.data.incidentes.length;
+        if (modoAntes === S.modo && n > Number(nAntes || 0)) toast(`${n - Number(nAntes || 0)} reporte(s) nuevo(s)`);
       }
       firma = nueva;
       pintarLive();

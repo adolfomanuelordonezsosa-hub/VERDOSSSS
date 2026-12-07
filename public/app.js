@@ -829,7 +829,7 @@
       COLS.zonas.forEach(z => { const v = valorZonaActual(z, con); if (v != null) zc[z.i] = Math.max(0, Math.min(N - 1, Math.floor((v - rango[0]) / (rango[1] - rango[0]) * N))); });
       LL.zonaClase = zc;
     }
-    const firma = 'actual|' + S.ventana + '|' + items.map(x => `${x.ref.estacion}:${x.w}`).join(',') + '|' + rango.join('-');
+    const firma = 'actual|' + S.ventana + '|' + items.map(x => `${x.ref.estacion}:${x.w}@${x.lat},${x.lng}`).join(',') + '|' + rango.join('-');
     if (!LL.setData(items, firma)) LL.request();
     LL.setVisible(true);
     // Cada pluviómetro con su lectura
@@ -940,7 +940,8 @@
     if (S.capa !== 'lluvia') {
       const items = lista.filter(i => i.lat != null && (S.capa !== 'vidas' || esVida(i)))
         .map(i => ({ lat: i.lat, lng: i.lng, w: 1, ref: i }));
-      const firma = S.modo + '|' + S.capa + '|' + items.map(x => x.ref.id).join(',');
+      // Incluye las coordenadas: si se corrige la ubicación de un reporte, el mapa de calor se recalcula
+      const firma = S.modo + '|' + S.capa + '|' + items.map(x => `${x.ref.id}@${x.lat},${x.lng}`).join(',');
       HD.setData(items, firma);
       HD.setVisible(modoCalor());
     }
@@ -1574,10 +1575,17 @@
   // ------------------------------------------------------------ carga en vivo
   let firma = '';
   // Huella de lo que se ve: si cambia, se vuelve a dibujar
+  // Huella de TODO el contenido (no solo cuántas filas hay): así una corrección en cualquier fila
+  // de la hoja (mm, fecha, ID, ubicación, tipo…) también se refleja en el mapa y los reportes.
+  function hashTexto(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + ':' + s.length;
+  }
   function firmaDatos() {
-    const d = S.data, p = d.pluvio || {}, ult = (p.lecturas || [])[(p.lecturas || []).length - 1];
-    return [S.modo, d.incidentes.length, d.incidentes.map(i => i.id).join(',').length, d.lluvia.actualizado || '',
-      esActual() ? (p.lecturas || []).length + ':' + (ult ? ult.ts + ult.mm : '') + ':' + (p.estaciones || []).length + ':' + (p.error || '') : ''].join('|');
+    const d = S.data, p = d.pluvio || {};
+    return [S.modo, d.incidentes.length, hashTexto(JSON.stringify(d.incidentes)), d.lluvia.actualizado || '',
+      esActual() ? hashTexto(JSON.stringify([p.estaciones || [], p.lecturas || [], p.error || ''])) : ''].join('|');
   }
   async function cargar() {
     try {
@@ -1592,6 +1600,7 @@
         llenarMunicipios(); render({ mantenerScroll: true }); if (S.enfocado) enfocarCritico(false);
         const n = S.data.incidentes.length;
         if (modoAntes === S.modo && n > Number(nAntes || 0)) toast(`${n - Number(nAntes || 0)} reporte(s) nuevo(s)`);
+        else if (modoAntes === S.modo) toast('Datos actualizados desde las hojas');
       }
       firma = nueva;
       pintarLive();

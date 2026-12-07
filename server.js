@@ -147,14 +147,15 @@ const esIncidencias = enc => enc.some(h => h.startsWith('latitud')) && enc.some(
 
 // Descarga una pestaña como CSV. Primero por gid; si no, por nombre de pestaña.
 async function descargarHoja(id, { gid = SHEET_GID, nombre = SHEET_NAME, valida = esIncidencias, msg = 'La primera pestaña no es "Reporte de Incidencias"' } = {}) {
+  const nocache = Date.now();   // pide siempre la versión más reciente (sin copias en caché)
   const urls = [
-    `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${gid}`,
-    `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(nombre)}`,
+    `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${gid}&_=${nocache}`,
+    `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(nombre)}&_=${nocache}`,
   ];
   let ultimoError = 'sin respuesta';
   for (const url of urls) {
     try {
-      const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(20000) });
+      const r = await fetch(url, { redirect: 'follow', cache: 'no-store', headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(20000) });
       const txt = await r.text();
       if (!r.ok) { ultimoError = `HTTP ${r.status}`; continue; }
       if (/^\s*<(!doctype|html)/i.test(txt)) { ultimoError = 'La hoja no es pública (compártela como "Cualquier persona con el enlace: Lector")'; continue; }
@@ -396,16 +397,21 @@ function normalizarPluvio(filasLect, filasEst) {
     const idTxt = val(row, c.id);
     const k = C.normalizar(idTxt);
     const est = k ? cat.get(k) : null;
-    let la = num(val(row, c.lat)), lo = num(val(row, c.lng));
-    if (!coordOk(la, lo)) { la = null; lo = null; }
-    if (la == null && est && est.lat != null) { la = est.lat; lo = est.lng; }
-    if (la == null && k && ultCoord.has(k)) [la, lo] = ultCoord.get(k);
-    if (la != null && k) ultCoord.set(k, [la, lo]);
-    const municipio = val(row, c.mun) || (est && est.municipio) || '';
+    // Si el pluviómetro está dado de alta, su ubicación sale SIEMPRE de la pestaña "Pluviómetros":
+    // así, si se corrige ahí, todas sus lecturas (viejas y nuevas) se mueven con él.
+    let la = null, lo = null;
+    if (est && est.lat != null) { la = est.lat; lo = est.lng; }
+    else {
+      la = num(val(row, c.lat)); lo = num(val(row, c.lng));
+      if (!coordOk(la, lo)) { la = null; lo = null; }
+      if (la == null && k && ultCoord.has(k)) [la, lo] = ultCoord.get(k);
+      if (la != null && k) ultCoord.set(k, [la, lo]);
+    }
+    const municipio = (est && est.municipio) || val(row, c.mun) || '';
     lecturas.push({
-      estacion: idTxt || (la != null ? `${la.toFixed(4)},${lo.toFixed(4)}` : 'Sin ID'),
+      estacion: (est && est.id) || idTxt || (la != null ? `${la.toFixed(4)},${lo.toFixed(4)}` : 'Sin ID'),
       municipio: municipioNormal(municipio, la, lo),
-      colonia: val(row, c.col) || (est && est.colonia) || '',
+      colonia: (est && est.colonia) || val(row, c.col) || '',
       lat: la != null ? +la.toFixed(6) : null, lng: lo != null ? +lo.toFixed(6) : null,
       mm: r1(mm), horas: num(val(row, c.horas)) || 24, ts: ts.toISOString(),
       obs: val(row, c.obs).slice(0, 200),

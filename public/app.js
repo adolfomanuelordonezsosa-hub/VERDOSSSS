@@ -799,6 +799,7 @@
   }
   function valorLluvia(ci) {
     const st = statsLluvia(ci); if (!st) return null;
+    if (S.ventana === 'historico' && !st.tiene) return null;   // esa zona aún se está descargando
     return S.ventana === 'historico' ? st.promedio : st.h24;
   }
   // ---- Lluvia ACTUAL: medida por pluviómetros e interpolada con la misma lógica (y colores) que el histórico
@@ -899,13 +900,19 @@
     h += `<div class="note sm">Fuente: lecturas manuales de pluviómetros capturadas por alumnos. El valor de la colonia se estima con los pluviómetros a menos de ${RADIO_PLUVIO / 1000} km.</div>`;
     return h + `<div class="cb"><button id="fichaZoom">Acercar</button></div>`;
   }
+  // Aviso mientras el servidor vuelve a descargar el histórico (por ejemplo, después de un deploy)
+  function avisoDescarga(st) {
+    const h = S.hist;
+    if (!h || h.listas >= h.total || (st && st.tiene)) return '';
+    return `<div class="mut" style="color:#ffb067">Histórico de esta zona descargándose (${h.listas} de ${h.total} zonas listas). Se completa solo.</div>`;
+  }
   function tooltipLluvia(z) {
     if (esActual()) return tooltipLluviaActual(z);
     const st = statsLluvia(celdaDeZona(z.i));
     let h = `<div class="tt-t">${nombresZona(z, 4)}</div><div class="mut">C.P. ${esc(z.cp)} · ${esc(z.mu)}</div>`;
     if (!st) return h + `<div class="tt-l">${S.hist ? 'Sin datos de lluvia para esta zona' : 'Cargando datos de lluvia…'}</div>`;
-    h += `<div class="tt-l"><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)} mm</b> en las últimas 24 h</div>`;
-    if (st.promedio != null) h += `<div class="mut">Promedio anual: <b>${Math.round(st.promedio)} mm</b>${st.maxMes ? ` · mes más lluvioso: ${fechaMes(st.maxMes.m)} (${Math.round(st.maxMes.v)} mm)` : ''}</div>`;
+    h += `<div class="tt-l"><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)} mm</b> en las últimas 24 h</div>` + avisoDescarga(st);
+    if (st.tiene && st.promedio != null) h += `<div class="mut">Promedio anual: <b>${Math.round(st.promedio)} mm</b>${st.maxMes ? ` · mes más lluvioso: ${fechaMes(st.maxMes.m)} (${Math.round(st.maxMes.v)} mm)` : ''}</div>`;
     if (st.ult12.some(p => p[1] != null)) h += barrasMm(st.ult12.map(([m, v]) => [mesCorto(m), v]), 200);
     return h + `<div class="tt-hint">Clic para ver el histórico de lluvia</div>`;
   }
@@ -916,7 +923,7 @@
       <div class="f-k azul">Lluvia · C.P. ${esc(z.cp)} · ${esc(z.mu)}</div><div class="f-t">${nombresZona(z, 8)}</div>`;
     if (!st) return h + `<div class="f-l">${S.hist ? 'Sin datos de lluvia para esta zona.' : 'Cargando datos de lluvia…'}</div><div class="cb"><button id="fichaZoom">Acercar</button></div>`;
     const anioAct = new Date().getFullYear(), act = st.anios.get(anioAct);
-    h += `<div class="f-kpis"><div><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)}</b>mm últimas 24 h</div><div><b>${act ? Math.round(act.total) : '–'}</b>mm en ${anioAct}</div><div><b>${st.promedio != null ? Math.round(st.promedio) : '–'}</b>mm promedio/año</div></div>`;
+    h += `<div class="f-kpis"><div><b class="azul">${st.h24 == null ? '–' : st.h24.toFixed(1)}</b>mm últimas 24 h</div><div><b>${st.tiene && act ? Math.round(act.total) : '–'}</b>mm en ${anioAct}</div><div><b>${st.tiene && st.promedio != null ? Math.round(st.promedio) : '–'}</b>mm promedio/año</div></div>` + avisoDescarga(st);
     h += `<div class="f-s">Lluvia de los últimos 12 meses (mm)</div>${barrasMm(st.ult12.map(([m, v]) => [mesCorto(m), v]), 250, 34)}`;
     const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
     h += `<div class="f-s">Promedio por mes (mm)</div>${barrasMm(st.porMes.map((v, k) => [meses[k], v]), 250, 34)}`;
@@ -964,7 +971,7 @@
         <div class="lbar" id="lgBar"></div>
         <div class="ends"><span id="lgMin">–</span><span>Menos → Más lluvia</span><span id="lgMax">–</span></div>` +
         (!h ? `<div class="row">Cargando datos de lluvia…</div>` :
-          h.estado !== 'listo' && S.ventana === 'historico' ? `<div class="row">Descargando histórico: ${h.listas} de ${h.total} zonas</div>` :
+          h.listas < h.total ? `<div class="row" style="color:#ffb067">Descargando histórico de lluvia: ${h.listas} de ${h.total} zonas (se completa solo)</div>` :
           `<div class="row">${S.ventana === 'historico' ? `Desde ${h.desde.slice(0, 4)} · ` : ''}Fuente: Open-Meteo</div>`);
       LL.leyenda();
       return;

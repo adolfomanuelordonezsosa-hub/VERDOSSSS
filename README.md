@@ -61,6 +61,16 @@ Comprobación rápida: `https://TU-DOMINIO/api/salud` debe mostrar `"ok": true` 
 Los umbrales son una propuesta inicial: ajústenlos con Protección Civil según la experiencia local
 (en Tijuana se han visto inundaciones con 15–20 mm).
 
+## Histórico de lluvia: guardarlo con un Volumen (importante)
+
+El histórico de lluvia (reanálisis ERA5 de Open-Meteo, desde 2023, 67 zonas) se descarga poco a poco
+(~2 horas, por los límites del servicio gratuito) y se guarda en disco. **Sin volumen, cada deploy lo borra**
+y se vuelve a descargar. Para que sobreviva:
+
+Railway → tu servicio → **Settings → Volumes → Add Volume** (cualquier ruta, por ejemplo `/data`).
+El servidor detecta el volumen solo (`RAILWAY_VOLUME_MOUNT_PATH`); no hay que configurar nada más.
+La primera vez se descarga completo una última vez; después cada deploy arranca con el histórico listo.
+
 ## Modo Histórico / Actual
 
 Arriba a la izquierda del mapa hay un interruptor **Histórico ↔ Actual**. Cambia todo a la vez: mapa de calor,

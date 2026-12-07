@@ -476,7 +476,10 @@ async function refrescarPluvio() {
 // histórico mensual por colonia desde la API de archivo (reanálisis ERA5 / ERA5-Land).
 const lluvia = { puntos: [], actualizado: null, error: null };
 const CELDA = 0.25; // grados: resolución del modelo histórico; agrupa colonias cercanas
-const CACHE_DIR = process.env.CACHE_DIR || path.join(__dirname, 'cache');
+// Dónde se guarda el histórico de lluvia descargado. En Railway, si el servicio tiene un Volumen,
+// se usa solo (RAILWAY_VOLUME_MOUNT_PATH) y el histórico sobrevive a cada nuevo deploy.
+// Sin volumen, cada deploy borra la carpeta y el histórico se vuelve a descargar (~2 h).
+const CACHE_DIR = process.env.CACHE_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname, 'cache');
 const HIST_DESDE = process.env.LLUVIA_HIST_DESDE || '2023-01-01';
 const HIST_PAUSA_S = Number(process.env.LLUVIA_HIST_PAUSA_S || 100);
 const HIST_FILE = path.join(CACHE_DIR, 'lluvia-historico.json');
@@ -585,7 +588,10 @@ async function actualizarHistorico() {
   hist.trabajando = true; hist.estado = 'cargando';
   const fin = fechaISO(new Date(Date.now() - 6 * 864e5));   // el archivo tiene ~5 días de retraso
   try {
-    for (const c of CELDAS) {
+    // Primero las zonas más cercanas a Tijuana y Rosarito, para que lo importante aparezca antes
+    const orden = CELDAS.slice().sort((a, b) =>
+      ((a.lat - 32.42) ** 2 + (a.lng + 117.0) ** 2) - ((b.lat - 32.42) ** 2 + (b.lng + 117.0) ** 2));
+    for (const c of orden) {
       const prev = hist.celdas[c.k];
       const ultimo = prev ? sumarDias(prev.d0, prev.v.length - 1) : null;
       if (ultimo && ultimo >= fin) continue;
@@ -721,6 +727,8 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`Monitor de lluvias BC en http://localhost:${PORT}`);
+  console.log(`[historico] guardado en ${CACHE_DIR} · ${Object.keys(hist.celdas).length}/${CELDAS.length} zonas ya en disco` +
+    (process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.CACHE_DIR ? '' : ' · SIN VOLUMEN: se perderá en el próximo deploy'));
   refrescarDatos();
   refrescarLluvia();
   setTimeout(actualizarHistorico, 5000);

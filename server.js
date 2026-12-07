@@ -666,9 +666,14 @@ async function datosAPI() {
   const pViejo = !pluvio.actualizado || (Date.now() - Date.parse(pluvio.actualizado)) > REFRESH_SECONDS * 1000;
   if (pViejo) { const p = refrescarPluvio(); if (!pluvio.actualizado) espera.push(p); }
   if (espera.length) await Promise.all(espera);
-  const modoJSON = c => ({ actualizado: c.actualizado, fuentes: c.fuentes, incidentes: c.incidentes });
+  const H = CACHES.historico, A = CACHES.actual;
   return {
-    modos: { historico: modoJSON(CACHES.historico), actual: modoJSON(CACHES.actual) },
+    // Histórico en los mismos campos de siempre (compatibilidad con versiones anteriores de la página)
+    actualizado: H.actualizado,
+    fuentes: H.fuentes,
+    incidentes: H.incidentes,
+    // Datos actuales (hoja de incidencias de los alumnos)
+    actual: { actualizado: A.actualizado, fuentes: A.fuentes, incidentes: A.incidentes },
     pluvio: { actualizado: pluvio.actualizado, error: pluvio.error, estaciones: pluvio.estaciones,
       lecturas: pluvio.lecturas.slice(-300) },
     lluvia: { actualizado: lluvia.actualizado, error: lluvia.error, puntos: lluvia.puntos.map(({ dias, ...p }) => p) },
@@ -696,7 +701,8 @@ const server = http.createServer(async (req, res) => {
       if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No encontrado'); }
       const ext = path.extname(file);
       const cab = { 'Content-Type': TIPOS_MIME[ext] || 'application/octet-stream',
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300', 'Vary': 'Accept-Encoding' };
+        // HTML, JS y CSS se revalidan siempre: así nunca se mezcla una página nueva con código viejo en caché
+        'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=300', 'Vary': 'Accept-Encoding' };
       // Compresión gzip para texto (el mapa de colonias pesa ~900 KB y queda en ~250 KB)
       if (buf.length > 1024 && /gzip/.test(req.headers['accept-encoding'] || '') && ['.html', '.js', '.css', '.json', '.svg'].includes(ext)) {
         const k = file + ':' + buf.length + ':' + crypto.createHash('md5').update(buf).digest('hex');

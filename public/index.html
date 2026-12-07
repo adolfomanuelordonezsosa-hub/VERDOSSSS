@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=3">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='white'/%3E%3Cpath d='M12 4h8v8h8v8h-8v8h-8v-8H4v-8h8z' fill='%23e30613'/%3E%3C/svg%3E">
 </head>
 <body data-modulo="ejecutivo">
@@ -178,16 +178,16 @@
     <div id="map" aria-label="Mapa de calor"></div>
 
     <div class="map-ctrl">
-      <div class="ctrl-row">
-        <!-- Interruptor de datos: Histórico (hojas de Rosarito) ↔ Actual (lo que capturan los alumnos) -->
-        <button class="modo-sw" id="modoSw" type="button" role="switch" aria-checked="false" title="Cambiar entre datos históricos y datos actuales">
-          <span class="ms-l">Histórico</span><span class="ms-track" aria-hidden="true"><span class="ms-knob"></span></span><span class="ms-r">Actual</span>
+      <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
+        <!-- Incidentes es también un interruptor on/off: Histórico (naranja) ↔ Actual (verde) -->
+        <button data-v="incidentes" class="on capa-inc" title="Incidentes · clic otra vez para cambiar entre Histórico y Actual">
+          <span>Incidentes</span>
+          <span class="mini-sw" id="modoSw" role="switch" aria-checked="false" aria-label="Datos históricos o actuales">
+            <span class="ms-track" aria-hidden="true"><span class="ms-knob"></span></span><span class="ms-txt" id="modoTxt">Histórico</span>
+          </span>
         </button>
-        <div class="seg seg-map" id="capa" role="group" aria-label="Capa del mapa">
-          <button data-v="incidentes" class="on">Incidentes</button>
-          <button data-v="vidas">Muertes y rescates</button>
-          <button data-v="lluvia">Lluvia (mm)</button>
-        </div>
+        <button data-v="vidas">Muertes y rescates</button>
+        <button data-v="lluvia">Lluvia (mm)</button>
       </div>
       <div class="seg seg-map seg-sub" id="ventana" role="group" aria-label="Ventana de lluvia" hidden>
         <button data-v="pasado24" class="on">Últimas 24 h</button>
@@ -284,6 +284,6 @@
 
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/vendor/leaflet-heat.js"></script>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=3"></script>
 </body>
 </html>

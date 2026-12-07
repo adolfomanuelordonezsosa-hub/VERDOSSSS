@@ -1445,12 +1445,15 @@
   // ------------------------------------------------------------ modo de datos (histórico / actual)
   function aplicarModo() {
     const d = S.raw; if (!d) return;
-    const m = (d.modos && d.modos[S.modo]) || { incidentes: [], fuentes: [], actualizado: null };
+    const m = S.modo === 'actual'
+      ? (d.actual || { incidentes: [], fuentes: [{ id: 'actual', ok: false, error: 'el servidor no tiene configurada la hoja actual' }], actualizado: null })
+      : { incidentes: d.incidentes || [], fuentes: d.fuentes || [], actualizado: d.actualizado };
     S.data = { ...d, incidentes: m.incidentes || [], fuentes: m.fuentes || [], actualizado: m.actualizado };
   }
   function modoUI() {
     const actual = esActual(), sw = $('#modoSw');
     sw.classList.toggle('actual', actual); sw.setAttribute('aria-checked', actual);
+    $('#modoTxt').textContent = actual ? 'Actual' : 'Histórico';
     document.body.dataset.modoDatos = S.modo;
     $('#fPeriodo').innerHTML = PERIODOS[S.modo].map(([v, t]) => `<option value="${v}"${v === S.periodo ? ' selected' : ''}>${t}</option>`).join('');
     $('#ventana').innerHTML = VENTANAS_MODO[S.modo].map(([v, t]) => `<button data-v="${v}" class="${v === S.ventana ? 'on' : ''}">${t}</button>`).join('');
@@ -1477,7 +1480,14 @@
   function eventos() {
     S.periodo = S.periodoPorModo[S.modo]; S.ventana = S.ventanaPorModo[S.modo];
     modoUI();
-    $('#modoSw').addEventListener('click', () => ponerModo(esActual() ? 'historico' : 'actual'));
+    // El botón "Incidentes" es un interruptor on/off: si ya está seleccionado (o se toca el switch),
+    // cambia entre Histórico y Actual. Se registra en captura para adelantarse al cambio de capa normal.
+    $('#capa').addEventListener('click', e => {
+      const b = e.target.closest('button[data-v="incidentes"]'); if (!b) return;
+      if (!e.target.closest('#modoSw') && S.capa !== 'incidentes') return;   // primer clic: solo selecciona la capa
+      e.stopImmediatePropagation();   // el switch cambia los datos sin cambiar la capa que se está viendo
+      ponerModo(esActual() ? 'historico' : 'actual');
+    }, true);
     $('#fMunicipio').addEventListener('change', e => {
       S.municipio = e.target.value; S.tipo = null; S.grupo = null;
       render(); enfocarCritico(true);

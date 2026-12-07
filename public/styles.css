@@ -790,29 +790,26 @@ body[data-modulo="comunicacion"] { --rc: #2ec4b0; }
 /* =====================================================================
    MODO DE DATOS: HISTÓRICO (naranja) ↔ ACTUAL (verde, en vivo)
    ===================================================================== */
-.ctrl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.modo-sw {
-  display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 12px; cursor: pointer;
-  font: 600 12.5px Inter, system-ui, sans-serif; color: #8b93a7;
-  background: rgba(14,18,27,.84); border: 1px solid rgba(255,255,255,.10);
-  backdrop-filter: blur(12px) saturate(1.3); -webkit-backdrop-filter: blur(12px) saturate(1.3);
-  box-shadow: 0 10px 30px rgba(0,0,0,.35); transition: border-color .25s;
-}
-.modo-sw:focus-visible { outline: 2px solid #4cc3ff; outline-offset: 2px; }
-.ms-track { position: relative; width: 40px; height: 22px; border-radius: 999px; background: #ff9a3d; transition: background .25s; flex-shrink: 0; box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
-.ms-knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); transition: transform .25s cubic-bezier(.3,1.4,.5,1); }
-.modo-sw .ms-l { color: #ffb067; }
-.modo-sw .ms-r { color: #8b93a7; }
-.modo-sw { border-color: rgba(255,154,61,.45); }
-.modo-sw.actual { border-color: rgba(52,208,88,.5); }
-.modo-sw.actual .ms-track { background: #34d058; }
-.modo-sw.actual .ms-knob { transform: translateX(18px); }
-.modo-sw.actual .ms-l { color: #8b93a7; }
-.modo-sw.actual .ms-r { color: #5be37d; }
-body[data-base="claro"] .modo-sw { background: rgba(255,255,255,.9); color: #6b7a90; box-shadow: 0 8px 24px rgba(13,27,46,.16); }
-body[data-base="claro"] .modo-sw .ms-l { color: #c25e00; }
-body[data-base="claro"] .modo-sw.actual .ms-l { color: #6b7a90; }
-body[data-base="claro"] .modo-sw.actual .ms-r { color: #15803d; }
+/* Interruptor on/off dentro del botón "Incidentes" */
+#capa .capa-inc { display: inline-flex; align-items: center; gap: 8px; padding-right: 6px; }
+.mini-sw { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .01em; cursor: pointer;
+  background: rgba(255,154,61,.20); color: #ffb067; transition: background .25s, color .25s; }
+.mini-sw .ms-track { position: relative; width: 26px; height: 15px; border-radius: 999px; background: #ff9a3d; transition: background .25s; flex-shrink: 0; box-shadow: inset 0 1px 2px rgba(0,0,0,.35); }
+.mini-sw .ms-knob { position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); transition: transform .25s cubic-bezier(.3,1.4,.5,1); }
+.mini-sw.actual { background: rgba(52,208,88,.20); color: #5be37d; }
+.mini-sw.actual .ms-track { background: #34d058; }
+.mini-sw.actual .ms-knob { transform: translateX(11px); }
+.mini-sw:hover { filter: brightness(1.1); }
+/* Botón activo (fondo blanco en mapa oscuro): colores más fuertes para que se lean */
+.seg-map button.on .mini-sw { background: rgba(255,154,61,.16); color: #b85500; }
+.seg-map button.on .mini-sw.actual { background: rgba(52,208,88,.16); color: #13793a; }
+/* Mapa claro: el botón activo es azul marino */
+body[data-base="claro"] .seg-map button .mini-sw { color: #b85500; }
+body[data-base="claro"] .seg-map button .mini-sw.actual { color: #13793a; }
+body[data-base="claro"] .seg-map button.on .mini-sw { color: #ffc58f; background: rgba(255,154,61,.25); }
+body[data-base="claro"] .seg-map button.on .mini-sw.actual { color: #8ef0a8; background: rgba(52,208,88,.25); }
+@media (max-width: 560px) { .mini-sw .ms-txt { display: none; } }
 
 /* Indicador superior: naranja = histórico, verde = en vivo */
 .live.hist .pulse { background: #ff9a3d; }
@@ -832,4 +829,3 @@ body[data-base="claro"] .modo-sw.actual .ms-r { color: #15803d; }
 .t .go-sm { border: 0; background: #eef3fb; color: #1f5ec4; border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .modo-aviso { margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; background: #fff4e8; color: #8a4b0c; border: 1px solid #ffd9b0; }
 .modo-aviso.vivo { background: #ecfbf0; color: #17652f; border-color: #bfeccb; }
-@media (max-width: 560px) { .modo-sw { padding: 6px 9px; font-size: 11.5px; } }
